@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useStore } from '../store'
+import { ChevronDown } from 'lucide-react'
 
 /** Last path segment of a vault root, e.g. "/Users/x/Notes" → "Notes". */
 function vaultName(root: string): string {
@@ -29,7 +30,7 @@ export function VaultSwitcher(): React.JSX.Element | null {
     <div className="vault-switcher">
       <button className="vault-current" onClick={() => setOpen((v) => !v)} title={current}>
         <span className="vault-name">{vaultName(current)}</span>
-        <span className="vault-caret">{open ? '▴' : '▾'}</span>
+        <ChevronDown className={'vault-caret' + (open ? ' open' : '')} />
       </button>
       {open && (
         <>

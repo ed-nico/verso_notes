@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { useSectionOpen } from './RightSection'
 import { useStore } from '../store'
 import { similarNotes } from '../lib/similar'
@@ -29,7 +30,7 @@ export function SimilarNotes({ path }: { path: string }): React.JSX.Element | nu
   return (
     <div className="similar">
       <button className="rightbar-section-head" onClick={toggle}>
-        <span className="rightbar-caret">{open ? '▾' : '▸'}</span>
+        <ChevronRight className={'rightbar-caret' + (open ? ' open' : '')} />
         Similar notes
         <span className="rightbar-section-count">{hits.length}</span>
       </button>

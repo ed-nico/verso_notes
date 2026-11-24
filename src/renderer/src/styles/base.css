@@ -28,8 +28,17 @@
      hairline that belongs to whatever surface it's drawn on — and one that stays
      correct when a surface changes. A solid grey line at full strength was the
      single busiest thing in the old chrome; there are a lot of these on screen. */
-  --border: color-mix(in srgb, var(--text) 13%, transparent);
-  --border-strong: color-mix(in srgb, var(--text) 22%, transparent);
+  --border: color-mix(in srgb, var(--text) 11%, transparent);
+  --border-strong: color-mix(in srgb, var(--text) 20%, transparent);
+  /* Soft FILLS in place of outlines. A control that needs to read as a field or a
+     button gets a faint tint of the text colour instead of a box drawn around it:
+     a screen of hairline boxes is the busiest thing a UI can show, and tints sit
+     quietly on every theme because, like --border, they're mixed from --text. */
+  --fill: color-mix(in srgb, var(--text) 5%, transparent);
+  --fill-strong: color-mix(in srgb, var(--text) 9%, transparent);
+  /* Outline indent guides: fainter than a border — they're a reading aid, and a
+     deep outline draws a lot of them. */
+  --guide: color-mix(in srgb, var(--text) 9%, transparent);
   /* Selection fill for list rows. A tint plus accent-coloured text, NOT a solid
      accent block with white text: the file you happen to have open is the least
      important information on screen and used to be the loudest thing on it. */
@@ -117,4 +126,16 @@ button {
   font-family: inherit;
   color: inherit;
   cursor: pointer;
+}
+
+/* Icons (lucide-react). Sized from the surrounding font and stroked a touch lighter
+   than lucide's default 2px, so every icon in the app shares one size and weight
+   without each call site passing props. CSS beats the SVG's presentation
+   attributes, which is what lets this override them. */
+svg.lucide {
+  width: 1.1em;
+  height: 1.1em;
+  stroke-width: 1.75;
+  flex-shrink: 0;
+  vertical-align: -0.18em;
 }

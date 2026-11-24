@@ -1,3 +1,4 @@
+import { PanelLeft, PanelRight, ChevronLeft, ChevronRight, Ellipsis } from 'lucide-react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStore, templatesFromFiles, EDITOR_FONTS, READING_WIDTHS, ACCENTS, type SidePane } from './store'
 import { todayISO } from './lib/dates'
@@ -101,7 +102,11 @@ function TopBar(): React.JSX.Element {
   const templates = useMemo(() => templatesFromFiles(files), [files])
 
   const nameOf = (p: string): string => files.find((f) => f.path === p)?.name ?? p.replace(/\.md$/i, '')
-  const title = view === 'editor' ? (activePath ? nameOf(activePath) : 'No note') : VIEW_TITLE[view]
+  // A note's own name is already the big title at the top of the page, so the bar
+  // shows where it LIVES instead (its folder path) — repeating the name here was
+  // one of three copies of it on screen. Other views have no on-page title.
+  const crumbs = view === 'editor' && activePath ? activePath.split('/').slice(0, -1) : null
+  const title = view === 'editor' ? (activePath ? '' : 'No note') : VIEW_TITLE[view]
   const stats = view === 'editor' && activePath ? noteStats(activeText) : null
 
   return (
@@ -111,11 +116,11 @@ function TopBar(): React.JSX.Element {
         onClick={() => toggleSidebar()}
         title={`${sidebarOpen ? 'Hide' : 'Show'} sidebar (⌘\\)`}
       >
-        ☰
+        <PanelLeft />
       </button>
       <div className="nav-btns">
         <button className="nav-btn" disabled={histIndex <= 0} onClick={() => goBack()} title="Back (⌘[)">
-          ‹
+          <ChevronLeft />
         </button>
         <button
           className="nav-btn"
@@ -123,10 +128,12 @@ function TopBar(): React.JSX.Element {
           onClick={() => goForward()}
           title="Forward (⌘])"
         >
-          ›
+          <ChevronRight />
         </button>
       </div>
-      <span className="topbar-title">{title}</span>
+      <span className={'topbar-title' + (crumbs ? ' is-crumbs' : '')} title={activePath ?? undefined}>
+        {crumbs ? crumbs.join(' › ') : title}
+      </span>
       {stats && (
         <span className="wc-stat" title="Word count · reading time">
           {stats.words.toLocaleString()} words · {stats.minutes} min
@@ -141,7 +148,7 @@ function TopBar(): React.JSX.Element {
             setPageMenu({ x: r.right - 200, y: r.bottom + 4 })
           }}
         >
-          ⋯
+          <Ellipsis />
         </button>
       )}
       {view !== 'graph' && view !== 'canvas' && (
@@ -150,7 +157,7 @@ function TopBar(): React.JSX.Element {
           onClick={() => toggleRightbar()}
           title={`${rightbarOpen ? 'Hide' : 'Show'} right panel (⌘⇧\\)`}
         >
-          ☰
+          <PanelRight />
         </button>
       )}
       {pageMenu && activePath && (

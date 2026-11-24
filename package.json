@@ -30,6 +30,7 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "dictionary-en": "^4.0.0",
+    "lucide-react": "^1.79.0",
     "nspell": "^2.1.5"
   },
   "devDependencies": {

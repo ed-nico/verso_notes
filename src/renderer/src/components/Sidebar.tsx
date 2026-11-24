@@ -11,6 +11,24 @@ import { ResizeHandle } from './ResizeHandle'
 import { NOTE_DND_MIME } from '../lib/canvas'
 import { REVEAL_LABEL } from '../lib/platform'
 import type { NoteFile } from '@shared/types'
+import {
+  Sun,
+  CircleCheck,
+  Waypoints,
+  Sprout,
+  Hash,
+  Images,
+  Table2,
+  Shapes,
+  Plus,
+  ChevronDown,
+  ChevronRight,
+  FolderPlus,
+  CircleHelp,
+  Settings,
+  Star,
+  Search
+} from 'lucide-react'
 
 interface MenuState {
   path: string
@@ -392,7 +410,7 @@ export function Sidebar(): React.JSX.Element {
           }}
           title="Click to collapse · right-click for folder actions · drop a note to move it in"
         >
-          <span className="folder-caret">{isCollapsed ? '▸' : '▾'}</span>
+          <ChevronRight className={'folder-caret' + (isCollapsed ? '' : ' open')} />
           <span className="folder-name">{node.name}</span>
           <span className="folder-count">{countFiles(node)}</span>
         </div>
@@ -409,6 +427,7 @@ export function Sidebar(): React.JSX.Element {
         <VaultSwitcher />
       </div>
       <div className="search-wrap">
+        <Search className="search-icon" />
         <input
           className={'search' + (isQuery ? ' is-query' : '')}
           placeholder="Search — or #tag, before:, prop:…"
@@ -451,31 +470,31 @@ export function Sidebar(): React.JSX.Element {
             })
           }
         >
-          ＋ New note ▾
+          <Plus /> New note <ChevronDown className="btn-caret" />
         </button>
         <button className="icon-btn" onClick={() => setNewFolder(true)} title="New folder">
-          🗀 Folder
+          <FolderPlus /> Folder
         </button>
       </div>
       <div className="sidebar-nav">
         <div className="nav-grid">
           <button className={'nav-item' + (view === 'journal' ? ' active' : '')} onClick={() => openView('journal')}>
-            ☼ Journal
+            <Sun /> Journal
           </button>
           <button className={'nav-item' + (view === 'todos' ? ' active' : '')} onClick={() => openView('todos')}>
-            ✓ Todos
+            <CircleCheck /> Todos
           </button>
           <button className={'nav-item' + (view === 'graph' ? ' active' : '')} onClick={() => openView('graph')}>
-            ⦿ Graph
+            <Waypoints /> Graph
           </button>
           <button className={'nav-item' + (view === 'tend' ? ' active' : '')} onClick={() => openView('tend')}>
-            ❧ Tend
+            <Sprout /> Tend
           </button>
           <button className={'nav-item' + (view === 'tags' ? ' active' : '')} onClick={() => openView('tags')}>
-            # Tags
+            <Hash /> Tags
           </button>
           <button className={'nav-item' + (view === 'assets' ? ' active' : '')} onClick={() => openView('assets')}>
-            ⧉ Assets
+            <Images /> Assets
           </button>
           {/* Bases stays in the grid's bottom-left cell (with Canvas beside it), so the
               two expandable items sit on the last row, right above their sub-lists. */}
@@ -486,7 +505,8 @@ export function Sidebar(): React.JSX.Element {
               if (bases.length) setBasesOpen((v) => !v)
             }}
           >
-            {bases.length > 0 && <span className="nav-caret">{basesOpen ? '▾' : '▸'}</span>}▦ Bases
+            <Table2 /> Bases
+            {bases.length > 0 && <ChevronRight className={'nav-caret' + (basesOpen ? ' open' : '')} />}
           </button>
           <button
             className={'nav-item' + (view === 'canvas' ? ' active' : '')}
@@ -495,7 +515,8 @@ export function Sidebar(): React.JSX.Element {
               if (canvases.length) setCanvasesOpen((v) => !v)
             }}
           >
-            {canvases.length > 0 && <span className="nav-caret">{canvasesOpen ? '▾' : '▸'}</span>}▱ Canvas
+            <Shapes /> Canvas
+            {canvases.length > 0 && <ChevronRight className={'nav-caret' + (canvasesOpen ? ' open' : '')} />}
           </button>
         </div>
         {basesOpen &&
@@ -541,13 +562,13 @@ export function Sidebar(): React.JSX.Element {
                 }}
                 title={c.path}
               >
-                ▱ {c.name}
+                {c.name}
               </button>
             )
           )}
         {canvasesOpen && (
           <button className="nav-subitem nav-subitem-add" onClick={() => void createCanvas('Canvas')}>
-            ＋ New canvas
+            <Plus /> New canvas
           </button>
         )}
       </div>
@@ -595,7 +616,7 @@ export function Sidebar(): React.JSX.Element {
                     void togglePin(f.path)
                   }}
                 >
-                  ★
+                  <Star />
                 </button>
               </div>
             ))}
@@ -637,10 +658,10 @@ export function Sidebar(): React.JSX.Element {
 
       <div className="sidebar-footer">
         <button className="footer-btn" onClick={() => openModal('help')} title="Help & shortcuts">
-          ? Help
+          <CircleHelp /> Help
         </button>
         <button className="footer-btn" onClick={() => openModal('settings')} title="Settings">
-          ⚙ Settings
+          <Settings /> Settings
         </button>
       </div>
 

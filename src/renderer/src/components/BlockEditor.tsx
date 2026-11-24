@@ -245,6 +245,15 @@ interface Snapshot {
   sel: EditorSel
 }
 
+/** A first-line `# Heading` that only repeats the note's name. Notes imported from
+ *  Obsidian/Logseq often open this way, and the page already prints the name as its
+ *  title, so rendering both showed the same words twice, one above the other. */
+function isTitleDup(b: Block, path: string): boolean {
+  if (b.type !== 'heading' || b.level !== 1) return false
+  const norm = (t: string): string => t.replace(/^#\s+/, '').trim().toLowerCase()
+  return norm(b.text) === norm(stripMd(basename(path)))
+}
+
 export function BlockEditor({
   path,
   toolbar = 'always'
@@ -2260,6 +2269,7 @@ export function BlockEditor({
           activeMatch={activeMatch && activeMatch.id === r.block.id ? activeMatch : null}
           dataTick={dataTick}
           guides={indentGuides}
+          titleDup={r.index === 0 && r.depth === 0 && zoomIdx < 0 && isTitleDup(r.block, path)}
           api={rowApi}
         />
       ))}

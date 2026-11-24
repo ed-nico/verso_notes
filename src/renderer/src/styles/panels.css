@@ -18,11 +18,14 @@
   font-size: 13px;
 }
 .cal-nav {
+  display: inline-flex;
+  align-items: center;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
-  font-size: 16px;
-  padding: 0 6px;
+  font-size: 14px;
+  padding: 3px;
 }
 .cal-nav:hover {
   color: var(--text);
@@ -312,15 +315,20 @@ html[data-theme='paper'] .scroll-area {
   padding-right: 6px;
 }
 .nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
-  padding: 0 7px;
+  padding: 5px;
 }
 .nav-btn:hover:not(:disabled) {
   color: var(--text);
+  background: var(--fill);
 }
 .nav-btn:disabled {
   color: var(--text-faint);
@@ -434,14 +442,16 @@ html[data-theme='paper'] .scroll-area {
   user-select: none;
 }
 .folder-item:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
 .folder-caret {
-  font-size: 9px;
+  font-size: 12px;
   color: var(--text-faint);
-  width: 10px;
-  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+.folder-caret.open {
+  transform: rotate(90deg);
 }
 .folder-name {
   overflow: hidden;

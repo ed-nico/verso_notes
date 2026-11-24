@@ -134,7 +134,8 @@ body.resizing-col {
 /* ---------- Sidebar ---------- */
 .sidebar {
   background: var(--bg-panel);
-  border-right: 1px solid var(--border);
+  /* Tint, not rule: the panel colour already separates it from the page. */
+  border-right: none;
   /* Anchors the .resize-handle pinned to its inner edge. */
   position: relative;
   display: flex;
@@ -177,8 +178,12 @@ body.resizing-col {
 }
 .vault-caret {
   margin-left: auto;
-  color: var(--text-dim);
-  font-size: 10px;
+  color: var(--text-faint);
+  font-size: 12px;
+  transition: transform 0.12s ease;
+}
+.vault-caret.open {
+  transform: rotate(180deg);
 }
 .vault-menu {
   position: absolute;
@@ -270,6 +275,9 @@ body.resizing-col {
   gap: 2px;
 }
 .nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   text-align: left;
   background: transparent;
   border: none;
@@ -282,14 +290,24 @@ body.resizing-col {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.nav-item svg.lucide {
+  font-size: 14px;
+  color: var(--text-faint);
+}
 .nav-item:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
+.nav-item:hover svg.lucide {
+  color: var(--text-dim);
+}
 .nav-item.active {
-  background: var(--sel-bg);
+  background: var(--fill-strong);
+  color: var(--text);
+  font-weight: 500;
+}
+.nav-item.active svg.lucide {
   color: var(--accent);
-  font-weight: 600;
 }
 
 /* Pinned footer (Help / Settings) */
@@ -297,11 +315,14 @@ body.resizing-col {
   display: flex;
   gap: 6px;
   padding: 8px 10px;
-  border-top: 1px solid var(--border);
   -webkit-app-region: no-drag;
 }
 .footer-btn {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
@@ -311,21 +332,36 @@ body.resizing-col {
   cursor: pointer;
 }
 .footer-btn:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
 
 .icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   background: transparent;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text-dim);
   padding: 5px 9px;
   font-size: 12px;
 }
 .icon-btn:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
+}
+.sidebar-actions .icon-btn {
+  background: var(--fill);
+}
+.sidebar-actions .icon-btn:hover {
+  background: var(--fill-strong);
+}
+.btn-caret {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-left: -2px;
 }
 .icon-btn.active {
   background: var(--sel-bg);
@@ -335,16 +371,21 @@ body.resizing-col {
 
 .search {
   margin: 0 10px 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--fill);
+  border: none;
   border-radius: var(--radius-sm);
-  padding: 7px 10px;
+  padding: 7px 10px 7px 30px;
   color: var(--text);
   font-size: 13px;
   outline: none;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.search::placeholder {
+  color: var(--text-faint);
 }
 .search:focus {
-  border-color: var(--accent-dim);
+  background: var(--fill-strong);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .file-list {
@@ -371,7 +412,7 @@ body.resizing-col {
   contain-intrinsic-size: auto 27px;
 }
 .file-item:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
 .file-item.active {
@@ -471,7 +512,8 @@ body.resizing-col {
   -webkit-app-region: drag;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--border);
+  /* No rule under the bar: it shares the page's colour, so the page simply
+     starts beneath it (as in the references this redesign followed). */
   padding-left: 6px;
 }
 .scroll-area {
@@ -484,6 +526,12 @@ body.resizing-col {
   scrollbar-gutter: stable;
 }
 
+.doc > .outliner,
+.journal-day .outliner {
+  /* Hang the outliner's 16px fold gutter in the page margin, so body text lines up
+     with the title above it and only the fold chevrons sit outside the column. */
+  margin-left: -16px;
+}
 .doc {
   /* The measure, set from Settings (READING_WIDTHS). `normal` is the long-standing
      width — ~1cm wider on each side than the original 760px column — so the

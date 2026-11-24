@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { useStore } from '../store'
 import type { Backlink } from '../lib/vault'
 import { resolveTarget } from '../lib/links'
@@ -74,7 +75,7 @@ function SectionHead({
 }): React.JSX.Element {
   return (
     <h3 className="bl-section-head" onClick={onToggle}>
-      <span className="bl-caret">{open ? '▾' : '▸'}</span>
+      <ChevronRight className={'bl-caret' + (open ? ' open' : '')} />
       {count} {label}
       {count === 1 ? '' : 's'}
     </h3>
@@ -204,7 +205,7 @@ export function Backlinks({ path }: { path: string }): React.JSX.Element {
         <div className="backlink-group" key={sourcePath}>
           <div className="backlink-source-row">
             <span className="bl-group-caret" onClick={() => toggleGroup(sourcePath, heavy)}>
-              {open ? '▾' : '▸'}
+              <ChevronRight className={'bl-caret' + (open ? ' open' : '')} />
             </span>
             <span
               className="backlink-source"
@@ -277,7 +278,7 @@ export function Backlinks({ path }: { path: string }): React.JSX.Element {
       {/* Always shown so it's expandable; the vault-wide scan only runs once opened. */}
       <div className="bl-section">
         <h3 className="bl-section-head" onClick={() => setShowUnlinked((v) => !v)}>
-          <span className="bl-caret">{showUnlinked ? '▾' : '▸'}</span>
+          <ChevronRight className={'bl-caret' + (showUnlinked ? ' open' : '')} />
           {unlinkedAll === null
             ? 'Unlinked references'
             : `${unlinkedAll.length} unlinked reference${unlinkedAll.length === 1 ? '' : 's'}`}

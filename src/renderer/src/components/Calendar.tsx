@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useStore } from '../store'
 import { dailyPath, formatLong, monthGrid, monthLabel, monthOf, todayISO, WEEKDAY_INITIALS } from '../lib/dates'
@@ -33,12 +34,12 @@ export function Calendar({ onPick }: { onPick: (iso: string) => void }): React.J
   return (
     <div className="cal">
       <div className="cal-head">
-        <button className="cal-nav" onClick={() => step(-1)}>
-          ‹
+        <button className="cal-nav" onClick={() => step(-1)} aria-label="Previous month">
+          <ChevronLeft />
         </button>
         <span className="cal-title">{monthLabel(year, month0)}</span>
-        <button className="cal-nav" onClick={() => step(1)}>
-          ›
+        <button className="cal-nav" onClick={() => step(1)} aria-label="Next month">
+          <ChevronRight />
         </button>
       </div>
       <div className="cal-grid">

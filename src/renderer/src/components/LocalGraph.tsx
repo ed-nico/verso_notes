@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { useSectionOpen } from './RightSection'
 import ForceGraph2D from './LazyForceGraph'
 import { useGraphColors } from './GraphView'
@@ -32,7 +33,7 @@ export function LocalGraph({ path }: { path: string }): React.JSX.Element | null
   return (
     <div className="localgraph">
       <button className="rightbar-section-head" onClick={toggle}>
-        <span className="rightbar-caret">{open ? '▾' : '▸'}</span>
+        <ChevronRight className={'rightbar-caret' + (open ? ' open' : '')} />
         Local graph
         <span className="rightbar-section-count">{data.nodes.length - 1}</span>
       </button>

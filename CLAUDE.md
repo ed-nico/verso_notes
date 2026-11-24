@@ -191,8 +191,9 @@ Key invariants and patterns:
 The README mentions CodeMirror, but the editor is now a bespoke block outliner. (There is no
 `codemirror` dependency.)
 - **`components/BlockEditor.tsx`** — the outliner: `<textarea>`-per-block editing, indent/outdent,
-  folding, drag-reorder, block multi-select, word-level undo, `[[`-autocomplete, a fixed
-  formatting toolbar (`.fmt-bar`, sticky at the top of each editor; `applyInline` toggles
+  folding, drag-reorder, block multi-select, word-level undo, `[[`-autocomplete, a floating
+  formatting toolbar (`.fmt-bar` in a zero-height sticky `.fmt-dock`, shown only while a block
+  is being edited, so it never shifts the text; `applyInline` toggles
   inline markers — also ⌘B/⌘I/⌘E — and `setBlockKind` toggles heading/bullet/todo), and a `/`
   command menu (`SLASH_COMMANDS`: Insert template, headings, todo, bullet, table, query, base).
   Renders `{{query …}}`/`{{base …}}` blocks as embeds, `---` as `<hr>`, and a trailing
@@ -416,11 +417,15 @@ note passes `toolbar="always"` and renders its own bound bar instead.
   worker and the lib are lazy-loaded (`App.tsx`) because they're large.
 - Adding an IPC call means touching four files in order: `shared/types.ts` (`VersoApi`) →
   `preload/index.ts` → `main/index.ts` (`registerIpc`) → `main/workspace.ts`.
+- Icons are `lucide-react`, sized and stroked globally by `svg.lucide` in `styles/base.css` —
+  don't pass size props per call site, and don't put an icon component in `BlockRow` (one SVG
+  per row of a long outline; the fold chevron is CSS for that reason).
 - Import aliases: `@/*` → `src/renderer/src/*`, `@shared/*` → `src/shared/*`.
 - Design tokens (`styles/base.css`): the dark ground is WARM (hue ~35°) — a cool grey
   anywhere in the set gives the whole palette away. `--border`/`--border-strong` are a
   `color-mix` TINT OF `--text`, not their own greys, so a hairline belongs to whatever
-  surface it's on; `--sel-bg` is a low-opacity accent tint (a selected row gets a tint plus
+  surface it's on, and `--fill`/`--fill-strong` are the same idea for backgrounds — controls
+  get a soft tint instead of an outline; `--sel-bg` is a low-opacity accent tint (a selected row gets a tint plus
   a 2px spine, never a solid accent block). Radii come from `--radius-sm/--radius/--radius-lg`.
   Note that `getComputedStyle` returns `--border` as the literal `color-mix(…)` string —
   the graph canvases pass it straight to canvas, which parses it fine.

@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { useSectionOpen } from './RightSection'
 import { useStore } from '../store'
 import { parseBlocks } from '../lib/blocks'
@@ -43,7 +44,7 @@ export function TableOfContents({ path }: { path: string }): React.JSX.Element |
   return (
     <div className="toc">
       <button className="rightbar-section-head" onClick={toggle}>
-        <span className="rightbar-caret">{open ? '▾' : '▸'}</span>
+        <ChevronRight className={'rightbar-caret' + (open ? ' open' : '')} />
         Outline
         <span className="rightbar-section-count">{headings.length}</span>
       </button>

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { useStore } from '../store'
 import { tendReport, type Suggestion, type BrokenLink } from '../lib/tend'
 import type { DuplicatePair } from '../lib/similar'
@@ -36,7 +37,7 @@ function Section({
   return (
     <div className="tend-section">
       <h3 className="bl-section-head" onClick={() => setOpen((v) => !v)}>
-        <span className="bl-caret">{open ? '▾' : '▸'}</span>
+        <ChevronRight className={'bl-caret' + (open ? ' open' : '')} />
         {count} {label}
         {count === 1 ? '' : 's'}
         <span className="tend-hint">{hint}</span>

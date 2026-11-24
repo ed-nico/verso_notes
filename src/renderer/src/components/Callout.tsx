@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import type { Callout as CalloutData } from '../lib/callouts'
 
 /**
@@ -42,7 +43,7 @@ export function Callout({
           {data.kind.icon}
         </span>
         <span className="bl-callout-title">{data.title}</span>
-        {data.foldable && <span className="bl-callout-caret">{open ? '▾' : '▸'}</span>}
+        {data.foldable && <ChevronRight className={'bl-callout-caret' + (open ? ' open' : '')} />}
       </div>
       {open && lines.length > 0 && (
         <div className="bl-callout-body">

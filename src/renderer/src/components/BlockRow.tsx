@@ -20,12 +20,13 @@ function guideStyle(depth: number, mode: IndentGuides): React.CSSProperties | un
   const images: string[] = []
   const positions: string[] = []
   for (let k = 0; k < depth; k++) {
-    // Under the bullet of the level it belongs to, not at the row's edge.
-    positions.push(`${k * INDENT + 10}px 0`)
+    // Under the bullet of the level it belongs to (.ol-bullet's centre is 23px
+    // into its level: 16px fold gutter + 4px margin + half its 6px width).
+    positions.push(`${k * INDENT + 22}px 0`)
     const c =
       mode === 'rainbow'
         ? `color-mix(in srgb, var(--oc-${GUIDE_HUES[k % GUIDE_HUES.length]}) 42%, transparent)`
-        : 'var(--border)'
+        : 'var(--guide)'
     images.push(`linear-gradient(to right, ${c} 0 1px, transparent 1px)`)
   }
   // Only the IMAGE layers are set inline, never the `background` shorthand — a
@@ -107,6 +108,9 @@ interface BlockRowProps {
   dataTick: number
   /** Indent-guide style; a scalar so the row memo picks a change up by itself. */
   guides: IndentGuides
+  /** This row is a leading `# Heading` that just repeats the note's title, which the
+   *  page already shows — hidden until you edit it (arrow up into it, or ⌘F). */
+  titleDup?: boolean
   api: React.RefObject<RowApi>
 }
 
@@ -139,7 +143,8 @@ function propsEq(p: BlockRowProps, n: BlockRowProps): boolean {
     p.acIndex === n.acIndex &&
     matchEq(p.activeMatch, n.activeMatch) &&
     p.dataTick === n.dataTick &&
-    p.guides === n.guides
+    p.guides === n.guides &&
+    p.titleDup === n.titleDup
   )
 }
 
@@ -160,6 +165,7 @@ export const BlockRow = React.memo(function BlockRow({
   acIndex,
   activeMatch,
   guides,
+  titleDup,
   api
 }: BlockRowProps): React.JSX.Element {
   const h = api.current!
@@ -172,6 +178,7 @@ export const BlockRow = React.memo(function BlockRow({
           b.type +
           (b.type === 'heading' ? ' is-heading' : '') +
           (selected ? ' selected' : '') +
+          (titleDup && !isEditing ? ' bl-title-dup' : '') +
           // Let the browser skip layout/paint for offscreen rows (see .bl-cv).
           // NEVER on the row being edited: content-visibility brings paint
           // containment, which would clip the `[[`/`/` autocomplete popup that
@@ -183,13 +190,14 @@ export const BlockRow = React.memo(function BlockRow({
         onContextMenu={(e) => h.onRowContextMenu(b, e)}
       >
         <span
-          className="ol-fold"
+          className={'ol-fold' + (b.collapsed ? ' is-collapsed' : '')}
           role={foldable ? 'button' : undefined}
           aria-label={foldable ? (b.collapsed ? 'Expand' : 'Collapse') : undefined}
           onClick={() => foldable && h.toggleCollapse(b.id)}
           style={{ visibility: foldable ? 'visible' : 'hidden' }}
         >
-          {b.collapsed ? '▸' : '▾'}
+          {/* The chevron is drawn by CSS (.ol-fold::before): an icon component per row
+              would add an SVG subtree to every block of a long outline. */}
         </span>
         {b.type === 'task' ? (
           <input

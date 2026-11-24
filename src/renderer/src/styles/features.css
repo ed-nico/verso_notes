@@ -461,6 +461,11 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.topbar-title.is-crumbs {
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--text-faint);
+}
 .tabstrip .wc-stat {
   -webkit-app-region: no-drag;
   padding-right: 14px;
@@ -858,10 +863,18 @@ input[type='date'].prop-input {
 /* Search box + full-text results                                        */
 /* ===================================================================== */
 .search-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0 10px 8px;
+}
+.search-icon {
+  position: absolute;
+  left: 10px;
+  font-size: 13px;
+  color: var(--text-faint);
+  pointer-events: none;
 }
 .search-wrap .search {
   margin: 0;
@@ -870,8 +883,8 @@ input[type='date'].prop-input {
 }
 .search-cmd {
   flex: none;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--fill);
+  border: none;
   border-radius: var(--radius-sm);
   color: var(--text-faint);
   font-family: var(--font-ui);
@@ -882,7 +895,7 @@ input[type='date'].prop-input {
 }
 .search-cmd:hover {
   color: var(--text);
-  border-color: var(--accent-dim);
+  background: var(--fill-strong);
 }
 
 .search-hit {
@@ -1147,7 +1160,12 @@ input[type='date'].prop-input {
   color: var(--text);
 }
 .rightbar-caret {
-  font-size: 9px;
+  font-size: 12px;
+  color: var(--text-faint);
+  transition: transform 0.12s ease;
+}
+.rightbar-caret.open {
+  transform: rotate(90deg);
 }
 .rightbar-section-count {
   color: var(--text-faint);
@@ -1248,11 +1266,12 @@ input[type='date'].prop-input {
   font-size: 13px;
 }
 .pinned-item:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
 }
 .pinned-item.active {
-  background: var(--accent-dim);
-  color: #fff;
+  background: var(--sel-bg);
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 .pinned-item .file-name {
   flex: 1;
@@ -1833,16 +1852,17 @@ body.col-resizing {
   color: var(--text);
 }
 .prop-tag-add {
-  background: var(--accent-dim);
+  background: var(--fill);
   border: none;
   border-radius: 12px;
-  color: var(--text);
+  color: var(--text-dim);
   padding: 2px 10px;
   font-size: 0.8rem;
   cursor: pointer;
 }
 .prop-tag-add:hover {
-  background: var(--accent);
+  background: var(--fill-strong);
+  color: var(--text);
 }
 .prop-tag-in {
   border-radius: 12px !important;

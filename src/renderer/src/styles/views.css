@@ -608,10 +608,13 @@
 }
 
 /* Sidebar saved-base sub-items */
-.nav-caret {
-  font-size: 9px;
-  color: var(--text-faint);
-  margin-right: 2px;
+.nav-item svg.lucide.nav-caret {
+  font-size: 12px;
+  margin-left: auto;
+  transition: transform 0.12s ease;
+}
+.nav-item svg.lucide.nav-caret.open {
+  transform: rotate(90deg);
 }
 .nav-subitem {
   text-align: left;

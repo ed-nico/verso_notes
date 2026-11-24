@@ -93,32 +93,53 @@
   padding: 0 1px;
 }
 
-/* Word-style formatting toolbar: sticks to the top of the editor's scroll viewport.
-   Buttons act on the focused block's textarea selection (see BlockEditor's applyInline). */
-.fmt-bar {
+/* Formatting toolbar: a floating pill that appears only while a block is being
+   edited (FormatBar adds .idle otherwise). The dock is a ZERO-HEIGHT sticky strip,
+   so the bar never takes a row of the layout — showing it can't shift the text —
+   and the bar hangs above the dock's line (translateY -100%), which is why the
+   dock's sticky offset is the bar's height plus the gap it keeps from the top.
+   Buttons act on the focused block's textarea selection (see applyInline). */
+.fmt-dock {
   position: sticky;
-  top: 8px;
+  top: 46px;
   z-index: 15;
+  height: 0;
+  display: flex;
+  /* flex-start, or the bar stretches to the dock's zero height. */
+  align-items: flex-start;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.fmt-bar {
+  pointer-events: auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 2px;
-  margin: 0 0 12px;
-  padding: 4px 10px;
-  background: var(--bg-panel);
+  gap: 1px;
+  padding: 3px;
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
+  transform: translateY(calc(-100% - 10px));
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.fmt-bar.idle {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(calc(-100% - 6px));
 }
 .fmt-btn {
-  min-width: 26px;
-  height: 24px;
-  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  color: var(--text);
-  font-size: 13px;
+  color: var(--text-dim);
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -127,38 +148,17 @@
   color: var(--text);
 }
 .fmt-btn:disabled {
-  opacity: 0.4;
   cursor: default;
 }
 .fmt-btn.on {
   color: var(--accent);
-  background: var(--bg-hover);
-}
-.fmt-bold {
-  font-weight: 700;
-}
-.fmt-italic {
-  font-style: italic;
-  font-family: Georgia, 'Times New Roman', serif;
-}
-.fmt-strike {
-  text-decoration: line-through;
-}
-.fmt-hl {
-  text-decoration: underline;
-  text-decoration-color: #ffd54f;
-  text-decoration-thickness: 3px;
-  text-underline-offset: 3px;
-}
-.fmt-mono {
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 11px;
+  background: var(--sel-bg);
 }
 .fmt-sep {
   width: 1px;
   height: 16px;
   background: var(--border);
-  margin: 0 4px;
+  margin: 0 3px;
   flex-shrink: 0;
 }
 
@@ -173,15 +173,31 @@ mark.tok-mark {
 .ol-fold {
   flex-shrink: 0;
   width: 16px;
-  font-size: 10px;
+  /* One text line tall, so the chevron centres on the first line of the block. */
+  height: calc(1.6em + 6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: transparent;
   cursor: pointer;
   user-select: none;
-  text-align: center;
-  margin-top: 7px;
   transition: color 0.1s;
 }
-.bl-row:hover .ol-fold {
+/* The chevron is two borders of a rotated square — no glyph, no SVG per row. */
+.ol-fold::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  transition: transform 0.12s ease;
+}
+.ol-fold.is-collapsed::before {
+  transform: rotate(-45deg);
+}
+.bl-row:hover .ol-fold,
+.ol-fold.is-collapsed {
   color: var(--text-faint);
 }
 .ol-fold:hover {
@@ -190,21 +206,24 @@ mark.tok-mark {
 
 .ol-bullet {
   flex-shrink: 0;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--text-dim);
+  background: color-mix(in srgb, var(--text) 55%, transparent);
   /* Center the dot on the first text line: 3px rendered-padding + half the 1.6em line
-     box, minus half the dot's height. Tracks the editor font size via em. */
-  margin: calc(3px + 0.8em - 3.5px) 12px 0 3px;
+     box, minus half the dot's height. Tracks the editor font size via em. The 4px
+     left margin puts its centre at 23px, where BlockRow draws the child guide. */
+  margin: calc(3px + 0.8em - 3px) 12px 0 4px;
   cursor: pointer;
-  transition: box-shadow 0.1s, background 0.1s;
+  transition: box-shadow 0.12s, background 0.12s;
 }
 .ol-bullet:hover {
   background: var(--accent);
+  box-shadow: 0 0 0 4px var(--sel-bg);
 }
+/* Folded children: a soft halo, as in Logseq — "there's more under this". */
 .ol-bullet.has-hidden {
-  box-shadow: 0 0 0 4px var(--bg-hover);
+  box-shadow: 0 0 0 4px var(--fill-strong);
 }
 
 /* Drag-reorder drop indicator: a line at the target gap, indented to the drop depth. */
@@ -442,50 +461,51 @@ mark.tok-mark {
   outline: none;
 }
 .bl-row.is-heading {
-  margin-top: 18px;
+  margin-top: 26px;
+}
+/* A leading `# Heading` that repeats the note's title (BlockEditor's isTitleDup).
+   Hidden only while not being edited, so arrowing up into it still works. */
+.bl-row.bl-title-dup {
+  display: none;
 }
 .bl-row.is-heading:first-child {
   margin-top: 0;
 }
-/* Headings: coloured + bold, modestly larger than body per level (h4+ stay body-size).
-   .ol-input and .ol-rendered must always share a size — the caret overlay depends on it.
-
-   De-emphasis down the scale is a COLOUR ramp, not opacity: each level mixes the
-   heading hue further toward body text, so an h4 reads as strong body text rather
-   than as faded orange. Opacity would fade the glyphs toward the page instead,
-   which costs contrast on the light themes without ever changing the hue. */
+/* Headings: body-coloured; SIZE and weight carry the hierarchy. They used to be
+   orange (--heading) at nearly body size, which made every section break the
+   loudest thing on the page. h5/h6 step down to the dim text colour.
+   .ol-input and .ol-rendered must always share a size — the caret overlay depends on it. */
 .ol-content.tok-heading .ol-input,
 .ol-content.tok-heading .ol-rendered {
   font-weight: 700;
   line-height: 1.3;
-  color: var(--heading);
+  letter-spacing: -0.01em;
+  color: var(--text);
 }
 .ol-content.tok-h1 .ol-input,
 .ol-content.tok-h1 .ol-rendered {
-  font-size: 1.2em;
+  font-size: 1.45em;
 }
 .ol-content.tok-h2 .ol-input,
 .ol-content.tok-h2 .ol-rendered {
-  font-size: 1.1em;
-  color: color-mix(in srgb, var(--heading) 85%, var(--text));
+  font-size: 1.25em;
+  font-weight: 650;
 }
 .ol-content.tok-h3 .ol-input,
 .ol-content.tok-h3 .ol-rendered {
-  font-size: 1.05em;
+  font-size: 1.1em;
   font-weight: 600;
-  color: color-mix(in srgb, var(--heading) 58%, var(--text));
 }
 .ol-content.tok-h4 .ol-input,
 .ol-content.tok-h4 .ol-rendered {
   font-size: 1em;
   font-weight: 600;
-  color: color-mix(in srgb, var(--heading) 34%, var(--text));
 }
 .ol-content.tok-h5 .ol-input,
 .ol-content.tok-h5 .ol-rendered {
   font-size: 1em;
   font-weight: 600;
-  color: color-mix(in srgb, var(--heading) 16%, var(--text-dim));
+  color: var(--text-dim);
 }
 .ol-content.tok-h6 .ol-input,
 .ol-content.tok-h6 .ol-rendered {
@@ -620,8 +640,12 @@ mark.tok-mark {
 }
 .bl-callout-caret {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 13px;
   opacity: 0.7;
+  transition: transform 0.12s ease;
+}
+.bl-callout-caret.open {
+  transform: rotate(90deg);
 }
 .bl-callout-body {
   margin-top: 6px;
@@ -707,7 +731,8 @@ mark.tok-mark {
   flex-shrink: 0;
   /* Anchors the .resize-handle pinned to its inner edge. */
   position: relative;
-  border-left: 1px solid var(--border);
+  /* The panel's own tint is the edge; a rule on top of it was a second one. */
+  border-left: none;
   background: var(--bg-panel);
   overflow-y: auto;
   padding: 10px 14px 16px;
@@ -775,17 +800,23 @@ mark.tok-mark {
 .prop-input {
   flex: 1;
   min-width: 0;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
   color: var(--text);
   padding: 5px 8px;
   font-size: 13px;
   font-family: inherit;
   outline: none;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+/* A value reads as plain text until you point at it — then it shows it's a field. */
+.prop-input:hover {
+  background: var(--fill);
 }
 .prop-input:focus {
-  border-color: var(--accent-dim);
+  background: var(--fill);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 select.prop-input {
   cursor: pointer;
