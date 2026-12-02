@@ -23,11 +23,11 @@ const api: VersoApi = {
   createCanvas: (path) => ipcRenderer.invoke('canvas:create', path),
   renameCanvas: (oldPath, newPath) => ipcRenderer.invoke('canvas:rename', oldPath, newPath),
   deleteCanvas: (path) => ipcRenderer.invoke('canvas:delete', path),
+  readHighlights: (pdfPath) => ipcRenderer.invoke('highlights:read', pdfPath),
+  writeHighlights: (pdfPath, json) => ipcRenderer.invoke('highlights:write', pdfPath, json),
   readBases: () => ipcRenderer.invoke('bases:read'),
   writeBases: (data) => ipcRenderer.invoke('bases:write', data),
   readCustomCss: () => ipcRenderer.invoke('css:read'),
-  readTendIgnore: () => ipcRenderer.invoke('tend:read-ignore'),
-  writeTendIgnore: (folders) => ipcRenderer.invoke('tend:write-ignore', folders),
   getLastWorkspace: () => ipcRenderer.invoke('workspace:last'),
   getWorkspaces: () => ipcRenderer.invoke('workspace:recents'),
   forgetWorkspace: (root) => ipcRenderer.invoke('workspace:forget', root),
@@ -50,7 +50,8 @@ const api: VersoApi = {
     ipcRenderer.on('flush-request', listener)
     return () => ipcRenderer.removeListener('flush-request', listener)
   },
-  flushDone: () => ipcRenderer.send('app:flush-done')
+  flushDone: () => ipcRenderer.send('app:flush-done'),
+  setWindowBg: (hex) => ipcRenderer.send('app:window-bg', hex)
 }
 
 contextBridge.exposeInMainWorld('verso', api)

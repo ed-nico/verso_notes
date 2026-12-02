@@ -63,6 +63,21 @@ let tmpSeq = 0
  * serialized against each other in main, so a pid-only name let two concurrent
  * writes to the same path fight over one temp file.
  */
+/** fs.rename, retried briefly on EPERM/EBUSY/EACCES: on Windows an antivirus or
+ *  sync client holding the target open fails the rename for a few ms, and one
+ *  such blip used to surface as a failed save. */
+async function renameRetrying(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.rename(from, to)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (attempt >= 5 || !(code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) throw e
+      await new Promise((r) => setTimeout(r, 20 * 2 ** attempt))
+    }
+  }
+}
+
 export async function atomicWrite(filePath: string, data: string | Buffer): Promise<void> {
   const tmp = `${filePath}.${process.pid}.${tmpSeq++}.tmp`
   try {
@@ -73,7 +88,7 @@ export async function atomicWrite(filePath: string, data: string | Buffer): Prom
     } finally {
       await fh.close()
     }
-    await fs.rename(tmp, filePath)
+    await renameRetrying(tmp, filePath)
     // Best effort: some platforms (notably Windows) refuse to open a directory,
     // and a failure here costs durability, not correctness.
     try {
@@ -132,31 +147,67 @@ const isRecentSelfWrite = (rel: string): boolean => isRecent(selfWrites, rel)
 const noteSelfDelete = (rel: string): void => markRecent(selfDeletes, rel)
 const isRecentSelfDelete = (rel: string): boolean => isRecent(selfDeletes, rel)
 
-// Content-based echo detection (in addition to the timer): the hash of what we
-// last WROTE to each path. A change event whose on-disk content still matches is
-// our own write echoing back — however late it arrives (slow disks and network
-// mounts routinely outlive the 2.5s window; a timer alone misses those).
-const lastWrittenHash = new Map<string, string>()
+// Content-based echo detection (in addition to the timer): the hashes of what we
+// recently WROTE to each path, recorded BEFORE `atomicWrite` renames the temp file
+// into place. Keeping all in-window hashes (settled down to just the latest hash
+// after 5s) closes the burst-write race where Chokidar's `awaitWriteFinish` fires
+// for write #1 while write #2 is mid-`fsync` (or vice-versa), without swallowing a
+// sync client's genuinely different external edit.
+const selfWrittenHashes = new Map<string, Set<string>>()
+const latestWrittenHash = new Map<string, string>()
+const settleTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const contentHash = (text: string | Buffer): string => createHash('sha1').update(text).digest('hex')
 
 function noteWrittenContent(rel: string, text: string | Buffer): void {
-  lastWrittenHash.set(rel, contentHash(text))
-  if (lastWrittenHash.size > 512) {
+  const h = contentHash(text)
+  latestWrittenHash.set(rel, h)
+  let set = selfWrittenHashes.get(rel)
+  if (!set) {
+    set = new Set()
+    selfWrittenHashes.set(rel, set)
+  }
+  set.add(h)
+  if (set.size > 16) {
+    const first = set.values().next().value
+    if (first !== undefined && first !== h) set.delete(first)
+  }
+  const prevTimer = settleTimers.get(rel)
+  if (prevTimer) clearTimeout(prevTimer)
+  settleTimers.set(
+    rel,
+    setTimeout(() => {
+      settleTimers.delete(rel)
+      const latest = latestWrittenHash.get(rel)
+      if (latest !== undefined) selfWrittenHashes.set(rel, new Set([latest]))
+    }, 5000)
+  )
+  if (selfWrittenHashes.size > 512) {
     // Drop the oldest entries (Map preserves insertion order).
-    for (const k of lastWrittenHash.keys()) {
-      if (lastWrittenHash.size <= 256) break
-      lastWrittenHash.delete(k)
+    for (const k of selfWrittenHashes.keys()) {
+      if (selfWrittenHashes.size <= 256) break
+      const t = settleTimers.get(k)
+      if (t) clearTimeout(t)
+      settleTimers.delete(k)
+      selfWrittenHashes.delete(k)
+      latestWrittenHash.delete(k)
     }
   }
 }
 
-/** True when the file's CURRENT disk content is exactly what we last wrote. */
+function clearWrittenHashes(): void {
+  for (const t of settleTimers.values()) clearTimeout(t)
+  settleTimers.clear()
+  selfWrittenHashes.clear()
+  latestWrittenHash.clear()
+}
+
+/** True when the file's CURRENT disk content matches a write of our own. */
 async function isOwnContentEcho(abs: string, rel: string): Promise<boolean> {
-  const want = lastWrittenHash.get(rel)
-  if (want === undefined) return false
+  const want = selfWrittenHashes.get(rel)
+  if (!want || want.size === 0) return false
   try {
-    return contentHash(await fs.readFile(abs)) === want
+    return want.has(contentHash(await fs.readFile(abs)))
   } catch {
     return false
   }
@@ -174,6 +225,10 @@ function isMarkdown(p: string): boolean {
 async function statFile(root: string, abs: string): Promise<NoteFile> {
   const stat = await fs.stat(abs)
   const rel = toRelative(root, abs)
+  // Seed lastStat + knownMtimes here so cold-start hydration (`readNotesCached`)
+  // doesn't re-stat every single note a second time right after `collectNotes`.
+  knownMtimes.set(rel, stat.mtimeMs)
+  lastStat.set(rel, { m: stat.mtimeMs, s: stat.size })
   return {
     path: rel,
     name: path.basename(rel).replace(/\.md$/i, ''),
@@ -322,7 +377,8 @@ async function startWatching(root: string, win: BrowserWindow): Promise<void> {
           // Same path unlinked+re-added (e.g. an atomic replace): fall through as a plain add.
         }
         // Drop the add echo of our own atomic write (rename creates an 'add' if untracked).
-        if (isRecentSelfWrite(rel)) return
+        if (await isOwnContentEcho(p, rel)) return
+        if (isRecentSelfWrite(rel) && !selfWrittenHashes.has(rel)) return
         send({ type: 'add', file: await statFile(root, p) })
       } catch (e) {
         logErr(`watch add ${p}`, e) // logErr already skips ENOENT
@@ -332,11 +388,13 @@ async function startWatching(root: string, win: BrowserWindow): Promise<void> {
       try {
         if (!isWatchedFile(root, p)) return
         const rel = toRelative(root, p)
-        if (isRecentSelfWrite(rel)) return // our own write echoing back (fast path)
-        // Slow echoes (network mounts, laggy disks) outlive the timer — recognize
-        // them by CONTENT: if the disk still holds exactly what we last wrote,
-        // there is nothing new to tell the renderer.
+        // Recognize our own echoes by CONTENT first: if the disk holds what we
+        // wrote, there's nothing new — however late the event arrives (slow disks
+        // and network mounts outlive any timer). The timer is only the fallback
+        // for writes with no recorded hash (e.g. canvas/bases): trusting it first
+        // swallowed a sync client's genuine change that landed within 2.5s.
         if (await isOwnContentEcho(p, rel)) return
+        if (isRecentSelfWrite(rel) && !selfWrittenHashes.has(rel)) return
         send({ type: 'change', file: await statFile(root, p) })
       } catch (e) {
         logErr(`watch change ${p}`, e) // logErr already skips ENOENT
@@ -412,10 +470,14 @@ async function doOpenWorkspaceAt(root: string, win: BrowserWindow): Promise<Work
   knownMtimes.clear() // conflict baselines belong to the previous vault
   lastStat.clear()
   lastSnapshotAt.clear()
-  lastWrittenHash.clear()
+  clearWrittenHashes()
   try {
     const files = await collectNotes(root)
     currentRoot = root
+    if (parseCacheRoot === root && parseCache.size) {
+      const live = new Set(files.map((f) => f.path))
+      for (const k of parseCache.keys()) if (!live.has(k)) parseCache.delete(k)
+    }
     await startWatching(root, win)
     return { root, files }
   } catch (e) {
@@ -477,6 +539,10 @@ async function resolveInRoot(rel: string): Promise<string> {
  *  file channels (they have dedicated, fixed-path accessors), and writing there
  *  is an escalation surface — e.g. a compromised renderer planting a git hook. */
 function hasCleanSegments(rel: string): boolean {
+  // Backslash and NUL never appear in a vault-relative POSIX path. On Windows `\` IS
+  // a separator, so `a\..\..\x` slipped past a check that only split on `/`; NUL
+  // truncates the path in native calls.
+  if (/[\\\0]/.test(rel)) return false
   const segs = rel.split('/')
   return segs.length > 0 && segs.every((s) => s !== '' && !s.startsWith('.'))
 }
@@ -494,16 +560,19 @@ function isSafeNotePath(rel: string): boolean {
  * The renderer calls this in chunks so it can paint and stay responsive while the
  * vault hydrates, instead of blocking on one read-the-entire-vault round trip.
  */
-export async function readNotes(rels: string[]): Promise<{ path: string; text: string }[]> {
+export async function readNotes(rels: string[], skipKnownStat = false): Promise<{ path: string; text: string }[]> {
   if (!currentRoot) return []
   // Bounded concurrency: a Promise.all over every file opens tens of thousands of
   // descriptors at once and hits the OS limit (EMFILE) on large vaults.
+  // Cache realpath results for directories during this batch so 50k files in 50
+  // folders don't pay 50k redundant `fs.realpath` syscalls.
   const CONCURRENCY = 64
+  const okDirs = new Map<string, boolean>()
   const out: { path: string; text: string }[] = []
   for (let i = 0; i < rels.length; i += CONCURRENCY) {
     const chunk = await Promise.all(
       rels.slice(i, i + CONCURRENCY).map(async (rel) => {
-        const text = await readNote(rel)
+        const text = await readNote(rel, skipKnownStat && lastStat.has(rel), okDirs)
         return text === null ? null : { path: rel, text }
       })
     )
@@ -522,25 +591,67 @@ export async function readNotes(rels: string[]): Promise<{ path: string; text: s
 
 const knownMtimes = new Map<string, number>()
 
-/** A sibling path for the preserved other version: `Note (conflict 14-32-05).md`. */
-function conflictPathFor(rel: string): string {
-  const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '-')
-  return rel.replace(/\.md$/i, '') + ` (conflict ${stamp}).md`
+/** A sibling path for the preserved other version: `Note (conflict 2026-11-25 14-32-05).md`.
+ *  Dated (a time alone collided across days) and never an existing file — two
+ *  conflicts in the same second must not overwrite the first one's copy. */
+async function conflictPathFor(rel: string): Promise<string> {
+  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-')
+  const base = rel.replace(/\.md$/i, '') + ` (conflict ${stamp}`
+  for (let n = 1; ; n++) {
+    const cand = base + (n === 1 ? '' : ` ${n}`) + ').md'
+    try {
+      await fs.access(await resolveInRoot(cand))
+    } catch {
+      return cand
+    }
+  }
 }
 
-export async function readNote(rel: string): Promise<string | null> {
+/** Text as the renderer sees it: no BOM, LF line endings. A CRLF note otherwise
+ *  carried a `\r` on every line — frontmatter fences, headings and list markers all
+ *  failed to match, and every save rewrote the file with mixed endings. */
+export function normalizeText(text: string): string {
+  const t = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  return t.includes('\r') ? t.replace(/\r\n?/g, '\n') : t
+}
+
+export async function readNote(
+  rel: string,
+  skipStat = false,
+  okDirs?: Map<string, boolean>
+): Promise<string | null> {
   if (!isSafeNotePath(rel)) return null
   try {
-    const abs = await resolveInRoot(rel)
-    const text = await fs.readFile(abs, 'utf8')
-    try {
-      const st = await fs.stat(abs)
-      knownMtimes.set(rel, st.mtimeMs)
-      lastStat.set(rel, { m: st.mtimeMs, s: st.size })
-    } catch {
-      /* stat is best-effort */
+    let abs: string
+    if (okDirs && currentRoot) {
+      abs = path.resolve(currentRoot, rel)
+      if (!isWithinRoot(currentRoot, abs)) return null
+      const dir = path.dirname(abs)
+      let dirSafe = okDirs.get(dir)
+      if (dirSafe === undefined) {
+        dirSafe = !(await escapesRoot(dir))
+        okDirs.set(dir, dirSafe)
+      }
+      if (!dirSafe) return null
+      const lstat = await fs.lstat(abs)
+      if (lstat.isSymbolicLink() && (await escapesRoot(abs))) return null
+      if (!skipStat) {
+        knownMtimes.set(rel, lstat.mtimeMs)
+        lastStat.set(rel, { m: lstat.mtimeMs, s: lstat.size })
+      }
+    } else {
+      abs = await resolveInRoot(rel)
+      if (!skipStat) {
+        try {
+          const st = await fs.stat(abs)
+          knownMtimes.set(rel, st.mtimeMs)
+          lastStat.set(rel, { m: st.mtimeMs, s: st.size })
+        } catch {
+          /* stat is best-effort */
+        }
+      }
     }
-    return text
+    return normalizeText(await fs.readFile(abs, 'utf8'))
   } catch (e) {
     logErr(`readNote ${rel}`, e)
     return null
@@ -574,9 +685,23 @@ let parseCache = new Map<string, ParseCacheEntry>()
 let parseCacheRoot: string | null = null
 let parseCacheDirty = false
 let parseCacheTimer: ReturnType<typeof setTimeout> | null = null
+let parseCacheEvictTimer: ReturnType<typeof setTimeout> | null = null
 /** Dev reloads parse.ts constantly and the app version doesn't move — a stale
  *  cache there would be a genuinely confusing bug, so don't keep one. */
 const parseCacheEnabled = !process.env.ELECTRON_RENDERER_URL
+
+function scheduleParseCacheEvict(): void {
+  if (parseCacheEvictTimer) clearTimeout(parseCacheEvictTimer)
+  parseCacheEvictTimer = setTimeout(() => {
+    parseCacheEvictTimer = null
+    if (!parseCacheDirty) {
+      // Hydration is over: free the main-process copy so 50k ParsedNotes aren't
+      // held in BOTH processes for the entire session.
+      parseCache = new Map()
+      parseCacheRoot = null
+    }
+  }, 15_000)
+}
 
 function parseCacheFile(root: string): string {
   const key = createHash('sha1').update(root).digest('hex').slice(0, 16)
@@ -615,6 +740,7 @@ async function flushParseCache(): Promise<void> {
   } catch (e) {
     logErr('flushParseCache', e)
   }
+  scheduleParseCacheEvict()
 }
 
 /**
@@ -627,7 +753,8 @@ export async function readNotesCached(
 ): Promise<{ path: string; text: string; parsed: unknown | null }[]> {
   if (!currentRoot) return []
   if (parseCacheRoot !== currentRoot) await loadParseCache(currentRoot)
-  const texts = await readNotes(rels)
+  scheduleParseCacheEvict()
+  const texts = await readNotes(rels, true)
   return texts.map(({ path: p, text }) => {
     const hit = parseCache.get(p)
     const st = lastStat.get(p)
@@ -752,11 +879,11 @@ export async function writeNote(rel: string, text: string): Promise<WriteResult>
       try {
         const stat = await fs.stat(abs)
         if (stat.mtimeMs > known + 1) {
-          const theirs = await fs.readFile(abs, 'utf8')
+          const theirs = normalizeText(await fs.readFile(abs, 'utf8'))
           // Same content (e.g. a touch, or the sync tool writing our own bytes
           // back) is not a conflict.
           if (theirs !== text) {
-            conflictPath = conflictPathFor(rel)
+            conflictPath = await conflictPathFor(rel)
             await atomicWrite(await resolveInRoot(conflictPath), theirs)
             // Deliberately NOT echo-suppressed: the watcher's `add` for the
             // conflict file is how it appears in the renderer's sidebar.
@@ -767,9 +894,12 @@ export async function writeNote(rel: string, text: string): Promise<WriteResult>
       }
     }
 
+    // Record BEFORE `atomicWrite` so a watcher event firing between `fs.rename`
+    // and `dir.sync()` already recognizes the new bytes as our own write.
+    noteWrittenContent(rel, text)
+    noteSelfWrite(rel)
     await atomicWrite(abs, text)
     noteSelfWrite(rel)
-    noteWrittenContent(rel, text)
     try {
       knownMtimes.set(rel, (await fs.stat(abs)).mtimeMs)
     } catch {
@@ -804,10 +934,11 @@ export async function renameNote(oldRel: string, newRel: string): Promise<NoteFi
     const from = await resolveInRoot(oldRel)
     const to = await resolveInRoot(newRel)
     if (from === to) return statFile(currentRoot!, to)
-    // Refuse to clobber an existing file.
+    // Refuse to clobber an existing file — unless "it" is this very file: on a
+    // case-insensitive disk (macOS, Windows) `note.md` → `Note.md` finds itself.
     try {
-      await fs.access(to)
-      return null
+      const [a, b] = await Promise.all([fs.stat(from), fs.stat(to)])
+      if (a.ino !== b.ino || a.dev !== b.dev) return null
     } catch {
       /* target is free */
     }
@@ -821,6 +952,16 @@ export async function renameNote(oldRel: string, newRel: string): Promise<NoteFi
     const moved = await statFile(currentRoot!, to)
     knownMtimes.delete(oldRel)
     knownMtimes.set(newRel, moved.mtime)
+    // The note's snapshots follow it, or its history looks empty after any move.
+    try {
+      const hFrom = historyDirFor(oldRel)
+      const hTo = historyDirFor(newRel)
+      await fs.access(hFrom)
+      await fs.mkdir(path.dirname(hTo), { recursive: true })
+      await fs.rename(hFrom, hTo)
+    } catch {
+      /* no history yet, or the target already has some — leave it */
+    }
     return moved
   } catch (e) {
     logErr(`renameNote ${oldRel} -> ${newRel}`, e)
@@ -1000,6 +1141,37 @@ export async function writeCanvas(rel: string, data: unknown): Promise<WriteResu
   }
 }
 
+/** A PDF's highlight sidecar lives beside it as `<name>.pdf.hl.json`. Only the PDF's
+ *  path crosses IPC; the sidecar name is derived here so nothing else is writable. */
+function highlightSidecar(pdfRel: string): string | null {
+  return pdfRel.toLowerCase().endsWith('.pdf') && hasCleanSegments(pdfRel) ? pdfRel + '.hl.json' : null
+}
+
+export async function readHighlights(pdfRel: string): Promise<string | null> {
+  const rel = highlightSidecar(pdfRel)
+  if (!rel) return null
+  try {
+    return await fs.readFile(await resolveInRoot(rel), 'utf8')
+  } catch {
+    return null // no highlights yet
+  }
+}
+
+export async function writeHighlights(pdfRel: string, json: string): Promise<WriteResult> {
+  const rel = highlightSidecar(pdfRel)
+  if (!rel) return { ok: false, error: 'Not a PDF path' }
+  try {
+    const abs = await resolveInRoot(rel)
+    await atomicWrite(abs, json)
+    noteSelfWrite(rel)
+    noteWrittenContent(rel, json)
+    return { ok: true }
+  } catch (e) {
+    logErr(`writeHighlights ${rel}`, e)
+    return { ok: false, error: errMsg(e) }
+  }
+}
+
 export async function createCanvas(rel: string): Promise<CanvasMeta | null> {
   if (!isCanvas(rel)) return null
   try {
@@ -1076,38 +1248,6 @@ export async function readCustomCss(): Promise<string | null> {
     return await fs.readFile(path.join(currentRoot, '.verso', 'custom.css'), 'utf8')
   } catch {
     return null // no custom css (or unreadable) — treat as absent
-  }
-}
-
-/**
- * Folders Tend should skip (`<root>/.verso/tend.json`).
- *
- * Per-vault rather than per-machine: which folders are reference material and
- * which are garden is a fact about the NOTES — a vault of scripture or workout
- * logs is full of notes that look alike and link to nothing, and Tend reporting
- * them forever is what makes the whole page easy to ignore.
- */
-export async function readTendIgnore(): Promise<string[]> {
-  if (!currentRoot) return []
-  try {
-    const parsed = JSON.parse(await fs.readFile(path.join(currentRoot, '.verso', 'tend.json'), 'utf8'))
-    const list = Array.isArray(parsed) ? parsed : (parsed as { ignore?: unknown })?.ignore
-    return Array.isArray(list) ? list.filter((f): f is string => typeof f === 'string') : []
-  } catch {
-    return [] // no list yet
-  }
-}
-
-export async function writeTendIgnore(folders: string[]): Promise<WriteResult> {
-  if (!currentRoot) return { ok: false, error: 'No workspace open' }
-  try {
-    const dir = path.join(currentRoot, '.verso')
-    await fs.mkdir(dir, { recursive: true })
-    await atomicWrite(path.join(dir, 'tend.json'), JSON.stringify({ ignore: folders }, null, 2))
-    return { ok: true }
-  } catch (e) {
-    logErr('writeTendIgnore', e)
-    return { ok: false, error: errMsg(e) }
   }
 }
 

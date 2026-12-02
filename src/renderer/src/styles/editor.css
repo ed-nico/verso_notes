@@ -10,6 +10,7 @@
 .outliner {
   font-size: inherit;
   line-height: 1.6;
+  font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1;
 }
 
 .ol-breadcrumb {
@@ -33,11 +34,14 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 7px 9px;
-  background: var(--bg-panel);
+  padding: 7px 10px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
+  border-radius: 10px;
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  animation: float-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .find-input {
   background: var(--bg);
@@ -115,13 +119,15 @@
   display: flex;
   align-items: center;
   gap: 1px;
-  padding: 3px;
-  background: var(--bg-elevated);
+  padding: 3px 4px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-md);
+  border-radius: 10px;
+  box-shadow: var(--glass-edge), var(--shadow-md);
   transform: translateY(calc(-100% - 10px));
-  transition: opacity 0.14s ease, transform 0.14s ease;
+  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .fmt-bar.idle {
   opacity: 0;
@@ -270,11 +276,91 @@ mark.tok-mark {
   font-weight: 600;
 }
 
-/* Task checkbox doubles as the line's marker (replaces the bullet dot). */
-.ol-checkbox {
+/* Tactile Things-style squircle checkbox (shared across outliner, Todos, Queries, Bases, Properties). */
+.ol-checkbox,
+.ui-check,
+.todo-item input[type='checkbox'],
+.queryview-row input[type='checkbox'],
+.hp-task input[type='checkbox'],
+.compile-section input[type='checkbox'],
+.prop-val input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
   flex-shrink: 0;
-  margin: 6px 9px 0 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid color-mix(in srgb, var(--text-dim) 50%, transparent);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  display: inline-grid;
+  place-content: center;
   cursor: pointer;
+  position: relative;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    transform 0.1s ease;
+}
+.ol-checkbox::after,
+.ui-check::after,
+.todo-item input[type='checkbox']::after,
+.queryview-row input[type='checkbox']::after,
+.hp-task input[type='checkbox']::after,
+.compile-section input[type='checkbox']::after,
+.prop-val input[type='checkbox']::after {
+  content: '';
+  width: 4.5px;
+  height: 8.5px;
+  border-right: 1.85px solid #fff;
+  border-bottom: 1.85px solid #fff;
+  transform: translateY(-0.8px) rotate(45deg) scale(0.35);
+  opacity: 0;
+  transition:
+    transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.18),
+    opacity 0.11s ease;
+}
+.ol-checkbox:hover,
+.ui-check:hover,
+.todo-item input[type='checkbox']:hover,
+.queryview-row input[type='checkbox']:hover,
+.hp-task input[type='checkbox']:hover,
+.compile-section input[type='checkbox']:hover,
+.prop-val input[type='checkbox']:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.ol-checkbox:active,
+.ui-check:active,
+.todo-item input[type='checkbox']:active,
+.queryview-row input[type='checkbox']:active {
+  transform: scale(0.91);
+}
+.ol-checkbox:checked,
+.ui-check:checked,
+.todo-item input[type='checkbox']:checked,
+.queryview-row input[type='checkbox']:checked,
+.hp-task input[type='checkbox']:checked,
+.compile-section input[type='checkbox']:checked,
+.prop-val input[type='checkbox']:checked {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+.ol-checkbox:checked::after,
+.ui-check:checked::after,
+.todo-item input[type='checkbox']:checked::after,
+.queryview-row input[type='checkbox']:checked::after,
+.hp-task input[type='checkbox']:checked::after,
+.compile-section input[type='checkbox']:checked::after,
+.prop-val input[type='checkbox']:checked::after {
+  opacity: 1;
+  transform: translateY(-0.8px) rotate(45deg) scale(1);
+}
+
+/* Task checkbox doubles as the line's marker (replaces the bullet dot).
+   Centered optically on the first 1.6em line box (+ 3px padding). */
+.ol-checkbox {
+  margin: calc(3px + 0.8em - 8px) 10px 0 1px;
 }
 
 .ol-content {
@@ -292,6 +378,9 @@ mark.tok-mark {
 }
 
 .ol-input {
+  /* The field grows with its text natively — see autoGrow in BlockEditor. */
+  field-sizing: content;
+  min-height: 1lh;
   background: transparent;
   border: none;
   outline: none;
@@ -332,6 +421,9 @@ mark.tok-mark {
 .ol-done {
   color: var(--text-faint);
   text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+  text-decoration-thickness: 1px;
+  transition: color 0.14s ease;
 }
 
 .ol-ac {
@@ -343,11 +435,19 @@ mark.tok-mark {
   min-width: 340px;
   max-width: 560px;
   padding: 6px;
-  background: var(--bg-elevated);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
   border-radius: 14px;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--glass-edge), var(--shadow-lg);
   overflow: hidden;
+  animation: float-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ol-ac.flip-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  margin-top: 0;
 }
 .ol-ac-item {
   display: flex;
@@ -462,6 +562,16 @@ mark.tok-mark {
 }
 .bl-row.is-heading {
   margin-top: 26px;
+  margin-bottom: 4px;
+}
+.bl-row.is-heading:has(.tok-h1) {
+  margin-top: 30px;
+  margin-bottom: 6px;
+}
+.bl-row.is-heading:has(.tok-h3),
+.bl-row.is-heading:has(.tok-h4) {
+  margin-top: 20px;
+  margin-bottom: 2px;
 }
 /* A leading `# Heading` that repeats the note's title (BlockEditor's isTitleDup).
    Hidden only while not being edited, so arrowing up into it still works. */
@@ -545,6 +655,28 @@ mark.tok-mark {
   line-height: 1.5;
   white-space: pre;
   color: var(--text);
+}
+.bl-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 2px 7px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.bl-code:hover .bl-code-copy {
+  opacity: 1;
+}
+.bl-code-copy:hover {
+  color: var(--text);
+  border-color: var(--accent-dim);
 }
 /* A ```mermaid fence rendered as a diagram. The row already wears the code-block
    frame (`.bl-code` above), so this only centres the diagram inside it. */
@@ -731,11 +863,10 @@ mark.tok-mark {
   flex-shrink: 0;
   /* Anchors the .resize-handle pinned to its inner edge. */
   position: relative;
-  /* The panel's own tint is the edge; a rule on top of it was a second one. */
-  border-left: none;
-  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-panel) 55%, var(--bg));
   overflow-y: auto;
-  padding: 10px 14px 16px;
+  padding: 12px 14px 18px;
 }
 
 /* ---------- Properties panel ---------- */
@@ -745,9 +876,10 @@ mark.tok-mark {
 .props-label {
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.05em;
   color: var(--text-faint);
-  margin-bottom: 6px;
+  margin-bottom: 7px;
+  font-weight: 600;
 }
 .props-empty {
   color: var(--text-faint);
@@ -757,11 +889,21 @@ mark.tok-mark {
 .prop-row {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-bottom: 6px;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+/* Quiet frameless editorial rows: soft fill pills show where to click/type
+   without stacking horizontal gridlines between every metadata field. */
+.props-section .prop-row {
+  margin-bottom: 0;
+  padding: 3px 0;
+  border-bottom: none;
+}
+.props-section .props-label + .prop-row {
+  border-top: none;
 }
 .prop-key {
-  width: 72px;
+  width: clamp(88px, 34%, 132px);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -800,23 +942,26 @@ mark.tok-mark {
 .prop-input {
   flex: 1;
   min-width: 0;
-  background: transparent;
-  border: none;
+  background: var(--fill);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text);
   padding: 5px 8px;
   font-size: 13px;
   font-family: inherit;
   outline: none;
-  transition: background 0.12s, box-shadow 0.12s;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
-/* A value reads as plain text until you point at it — then it shows it's a field. */
+/* Every value wears a soft tint so empty fields clearly show where to type,
+   lifting into a crisp bordered field on hover/focus. */
 .prop-input:hover {
-  background: var(--fill);
+  background: var(--fill-strong);
+  border-color: var(--border);
 }
 .prop-input:focus {
-  background: var(--fill);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--bg);
+  border-color: var(--accent-dim);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 select.prop-input {
   cursor: pointer;
@@ -908,3 +1053,18 @@ select.prop-input {
   text-decoration-skip-ink: none;
   text-underline-offset: 2px;
 }
+
+/* A note that exists but hasn't been read yet (BlockEditor's gate). Quiet shimmer
+   lines, not a spinner — it's usually gone within a frame or two. */
+.ol-loading {
+  min-height: 120px;
+  background-image: linear-gradient(var(--fill) 0 0), linear-gradient(var(--fill) 0 0),
+    linear-gradient(var(--fill) 0 0);
+  background-size: 70% 12px, 55% 12px, 62% 12px;
+  background-position: 16px 10px, 16px 40px, 16px 70px;
+  background-repeat: no-repeat;
+}
+
+/* `![[photo.png]]` while its filename is being looked up, and when nothing matches. */
+.md-img-pending { display: inline-block; min-height: 1em; }
+.md-img-missing { color: var(--text-faint); font-family: var(--font-mono, monospace); font-size: 0.9em; }

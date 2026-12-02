@@ -1,11 +1,13 @@
 import { PanelLeft, PanelRight, ChevronLeft, ChevronRight, Ellipsis } from 'lucide-react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushRegistered } from './lib/flushbus'
 import { useStore, templatesFromFiles, EDITOR_FONTS, READING_WIDTHS, ACCENTS, type SidePane } from './store'
-import { todayISO } from './lib/dates'
+import { dailyPath, todayISO } from './lib/dates'
+import { copyRichText } from './lib/richText'
 import { Sidebar } from './components/Sidebar'
 import { Backlinks } from './components/Backlinks'
 import { BlockEditor } from './components/BlockEditor'
-import { NoteTitle } from './components/NoteTitle'
+import { NoteHeader } from './components/NoteHeader'
 import { PropertiesPanel } from './components/PropertiesPanel'
 import { LocalGraph } from './components/LocalGraph'
 import { TableOfContents } from './components/TableOfContents'
@@ -22,6 +24,7 @@ import { ResizeHandle } from './components/ResizeHandle'
 import { RightSection } from './components/RightSection'
 import { QuickTask } from './components/QuickTask'
 import { noteStats } from './lib/stats'
+import { useThrottled } from './lib/useThrottled'
 import { REVEAL_LABEL } from './lib/platform'
 
 // pdfjs-dist (+ its worker) is large and only needed when a PDF opens — load it lazily.
@@ -36,7 +39,6 @@ const BasesView = lazy(() => import('./components/BasesView').then((m) => ({ def
 const AssetsView = lazy(() => import('./components/AssetsView').then((m) => ({ default: m.AssetsView })))
 const TagsView = lazy(() => import('./components/TagsView').then((m) => ({ default: m.TagsView })))
 const TodosView = lazy(() => import('./components/TodosView').then((m) => ({ default: m.TodosView })))
-const TendView = lazy(() => import('./components/TendView').then((m) => ({ default: m.TendView })))
 const CompileView = lazy(() => import('./components/CompileView').then((m) => ({ default: m.CompileView })))
 const Settings = lazy(() => import('./components/Settings').then((m) => ({ default: m.Settings })))
 const Help = lazy(() => import('./components/Help').then((m) => ({ default: m.Help })))
@@ -68,8 +70,7 @@ const VIEW_TITLE: Record<string, string> = {
   journal: 'Journal',
   todos: 'Todos',
   assets: 'Assets',
-  tags: 'Tags',
-  tend: 'Tend'
+  tags: 'Tags'
 }
 
 function TopBar(): React.JSX.Element {
@@ -107,7 +108,12 @@ function TopBar(): React.JSX.Element {
   // one of three copies of it on screen. Other views have no on-page title.
   const crumbs = view === 'editor' && activePath ? activePath.split('/').slice(0, -1) : null
   const title = view === 'editor' ? (activePath ? '' : 'No note') : VIEW_TITLE[view]
-  const stats = view === 'editor' && activePath ? noteStats(activeText) : null
+  // Word counts re-scan the whole note — throttled, not per keystroke, and reset on switch.
+  const statsText = useThrottled(activeText, 400, activePath ?? '')
+  const stats = useMemo(
+    () => (view === 'editor' && activePath ? noteStats(statsText) : null),
+    [view, activePath, statsText]
+  )
 
   return (
     <div className="tabstrip">
@@ -172,6 +178,10 @@ function TopBar(): React.JSX.Element {
               ? [{ label: '▤ Apply template…', onClick: () => setTplMenu({ x: pageMenu.x, y: pageMenu.y }) }]
               : []),
             { label: 'Duplicate', onClick: () => void duplicateNote(activePath) },
+            {
+              label: '⧉ Copy as Rich Text',
+              onClick: () => void copyRichText(useStore.getState().texts[activePath] ?? '')
+            },
             // Zen has no visible affordance anywhere else — ⌘⌥\ is undiscoverable
             // on its own, so the one menu that's always reachable carries it.
             { label: '◻ Zen mode (⌘⌥\\)', onClick: () => toggleZen() },
@@ -239,7 +249,7 @@ function NoteArea({ path }: { path: string }): React.JSX.Element {
   return (
     <div className="scroll-area" ref={ref}>
       <div className="doc">
-        <NoteTitle path={path} />
+        <NoteHeader path={path} />
         <BlockEditor key={path} path={path} />
       </div>
       <Backlinks path={path} />
@@ -289,29 +299,42 @@ function SideNote({ path, paneIndex }: { path: string; paneIndex: number }): Rea
 /** One right-hand split: a draggable divider plus its note/PDF content. */
 function SplitPane({ pane, paneIndex }: { pane: SidePane; paneIndex: number }): React.JSX.Element {
   const [width, setWidth] = useState(480)
+  const sepRef = useRef<HTMLDivElement>(null)
 
   const startResize = (e: React.MouseEvent): void => {
     e.preventDefault()
     const startX = e.clientX
     const startW = width
+    const hostW = sepRef.current?.parentElement?.clientWidth ?? window.innerWidth
+    const maxW = Math.max(320, hostW - 360)
     const onMove = (ev: MouseEvent): void =>
-      setWidth(Math.min(Math.max(280, startW + (startX - ev.clientX)), window.innerWidth - 360))
+      setWidth(Math.min(Math.max(280, startW + (startX - ev.clientX)), maxW))
     const onUp = (): void => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
       document.body.style.userSelect = ''
+      document.body.classList.remove('resizing-col')
     }
     document.body.style.userSelect = 'none'
+    document.body.classList.add('resizing-col')
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
   }
 
   return (
     <>
-      <div className="pane-resize" onMouseDown={startResize} title="Drag to resize" />
+      <div
+        ref={sepRef}
+        className="pane-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize split pane"
+        onMouseDown={startResize}
+        title="Drag to resize"
+      />
       <ErrorBoundary>
         <Suspense fallback={<div className="view-loading">Loading…</div>}>
-          <div className="split-pane" style={{ width }}>
+          <div className="split-pane" style={{ width }} data-pane-index={paneIndex}>
             {pane.kind === 'pdf' ? (
               <PdfWorkspace key={pane.path} path={pane.path} width={width} paneIndex={paneIndex} />
             ) : (
@@ -327,7 +350,7 @@ function SplitPane({ pane, paneIndex }: { pane: SidePane; paneIndex: number }): 
 function RightSidebar(): React.JSX.Element {
   const view = useStore((s) => s.view)
   const activePath = useStore((s) => s.activePath)
-  const ensureDailyNote = useStore((s) => s.ensureDailyNote)
+  const primeDailyNote = useStore((s) => s.primeDailyNote)
   const openNote = useStore((s) => s.openNote)
 
   const rightbarWidth = useStore((s) => s.rightbarWidth)
@@ -337,7 +360,7 @@ function RightSidebar(): React.JSX.Element {
     <aside className="rightbar">
       <ResizeHandle side="right" width={rightbarWidth} onResize={setRightbarWidth} label="Resize right panel" />
       <RightSection id="calendar" title="Calendar">
-        <Calendar onPick={(iso) => void ensureDailyNote(iso).then(openNote)} />
+        <Calendar onPick={(iso) => void primeDailyNote(iso).then(() => openNote(dailyPath(iso)))} />
       </RightSection>
       {view === 'journal' && <OnThisDay />}
       {view === 'editor' && activePath && (
@@ -368,7 +391,6 @@ function MainArea(): React.JSX.Element {
   else if (view === 'tags') content = <TagsView />
   else if (view === 'journal') content = <JournalView />
   else if (view === 'todos') content = <TodosView />
-  else if (view === 'tend') content = <TendView />
   else if (activePath) content = <NoteArea path={activePath} />
   else
     content = (
@@ -427,6 +449,8 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
+    const bgHex = theme === 'light' ? '#f4f4f2' : theme === 'paper' ? '#e4dbc6' : '#1e1c19'
+    window.verso.setWindowBg?.(bgHex)
   }, [theme])
 
   // Accent theme: override the palette's accent variables on the root element,
@@ -484,10 +508,9 @@ export function App(): React.JSX.Element {
     // The real close path: main intercepts the window close, we flush ALL pending
     // writes (awaiting the per-path write chains), then ack so main can close.
     const offFlush = window.verso.onFlushRequest(() => {
-      void useStore
-        .getState()
-        .saveActive()
-        .finally(() => window.verso.flushDone())
+      void Promise.allSettled([useStore.getState().saveActive(), flushRegistered()]).finally(() =>
+        window.verso.flushDone()
+      )
     })
     return () => {
       window.removeEventListener('beforeunload', flush)
@@ -526,9 +549,24 @@ export function App(): React.JSX.Element {
         // Deliberately NOT gated on `typing` — jumping to today mid-sentence is the point.
         e.preventDefault()
         void s.ensureDailyNote(todayISO()).then((p) => useStore.getState().openNote(p))
-      } else if (e.key === 'w' && !typing && s.sidePanes.length) {
+      } else if ((e.key === 'w' || e.key === 'W') && !e.shiftKey && s.sidePanes.length) {
+        // Close the split you're IN (even mid-typing — the menu's ⌘W would otherwise
+        // close the whole window under you), else the rightmost one.
         e.preventDefault()
-        s.closeSidePane()
+        const host = (e.target as HTMLElement | null)?.closest?.('[data-pane-index]')
+        const at = host ? Number(host.getAttribute('data-pane-index')) : NaN
+        s.closeSidePane(Number.isNaN(at) ? undefined : at)
+      } else if ((e.key === 'n' || e.key === 'N') && !e.shiftKey && !e.altKey) {
+        // ⌘N: a fresh Untitled note at the vault root (listed in Help, never wired).
+        e.preventDefault()
+        const taken = new Set(s.files.map((f) => f.path.toLowerCase()))
+        let name = 'Untitled'
+        for (let i = 1; taken.has(`${name}.md`.toLowerCase()); i++) name = `Untitled ${i}`
+        void s.navigate(name)
+      } else if ((e.key === 's' || e.key === 'S') && !e.shiftKey) {
+        // ⌘S: edits save themselves; this just lands any pending ones now.
+        e.preventDefault()
+        void s.saveActive()
       } else if (e.code === 'Backslash' && e.altKey) {
         // Third of the panel family: ⌘\ sidebar, ⌘⇧\ right panel, ⌘⌥\ everything.
         e.preventDefault()
@@ -564,7 +602,10 @@ export function App(): React.JSX.Element {
       <LinkPreview />
       <CommandPalette />
       <Modals />
-      <SaveErrorToast />
+      <div className="toast-stack">
+        <SaveErrorToast />
+        <CustomCssPrompt />
+      </div>
     </div>
   )
 }
@@ -588,6 +629,24 @@ function ZenExit(): React.JSX.Element {
     <button className="zen-exit" onClick={() => toggleZen()} title="Leave Zen mode (esc · ⌘⌥\)">
       ✕ Zen
     </button>
+  )
+}
+
+/** Asks once per vault before applying its `.verso/custom.css`. */
+function CustomCssPrompt(): React.JSX.Element | null {
+  const pending = useStore((s) => s.customCssUntrusted)
+  const trust = useStore((s) => s.trustCustomCss)
+  if (!pending) return null
+  return (
+    <div className="save-toast css-prompt" role="alertdialog">
+      <span>This vault has its own styling (.verso/custom.css). Apply it?</span>
+      <button className="btn-sm" onClick={() => trust(true)}>
+        Apply
+      </button>
+      <button className="icon-btn" title="Not now" onClick={() => trust(false)}>
+        ✕
+      </button>
+    </div>
   )
 }
 

@@ -2,7 +2,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useSectionOpen } from './RightSection'
 import ForceGraph2D from './LazyForceGraph'
-import { useGraphColors } from './GraphView'
+import { useGraphColors } from '../lib/graphColors'
 import { useStore } from '../store'
 import type { GraphNode } from '../lib/vault'
 
@@ -10,12 +10,34 @@ import type { GraphNode } from '../lib/vault'
 export function LocalGraph({ path }: { path: string }): React.JSX.Element | null {
   const index = useStore((s) => s.index)
   const openNote = useStore((s) => s.openNote)
-  const colors = useGraphColors()
   const [open, toggle] = useSectionOpen('localgraph', false)
+  const colors = useGraphColors(open)
   const wrapRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(248)
 
-  const data = useMemo(() => index.localGraph(path), [index, path])
+  // The index is rebuilt ~200ms after every typing pause. Handing the force graph
+  // a NEW graphData each time re-heated the simulation and threw away the layout,
+  // so the graph jiggled while you typed. Keep the previous data object unless the
+  // neighbourhood's SHAPE changed, and carry node positions over when it did.
+  const prev = useRef<{ key: string; data: ReturnType<typeof index.localGraph> } | null>(null)
+  const data = useMemo(() => {
+    const fresh = index.localGraph(path)
+    const lid = (v: unknown): string => (typeof v === 'object' && v ? (v as GraphNode).id : String(v))
+    const key =
+      path +
+      '|' +
+      fresh.nodes.map((n) => n.id + (n.phantom ? '?' : '')).sort().join('\0') +
+      '|' +
+      fresh.links.map((l) => lid(l.source) + '>' + lid(l.target)).sort().join('\0')
+    if (prev.current?.key === key) return prev.current.data
+    const old = new Map(prev.current?.data.nodes.map((n) => [n.id, n]) ?? [])
+    for (const n of fresh.nodes) {
+      const o = old.get(n.id) as (GraphNode & { x?: number; y?: number }) | undefined
+      if (o?.x !== undefined) Object.assign(n, { x: o.x, y: o.y })
+    }
+    prev.current = { key, data: fresh }
+    return fresh
+  }, [index, path])
 
   useEffect(() => {
     const el = wrapRef.current

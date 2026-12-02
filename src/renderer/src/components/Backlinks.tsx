@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useStore } from '../store'
 import type { Backlink } from '../lib/vault'
-import { resolveTarget } from '../lib/links'
 import { renderInline } from './InlineMarkdown'
 
 type SortMode = 'name' | 'name-desc' | 'modified'
@@ -120,16 +119,21 @@ export function Backlinks({ path }: { path: string }): React.JSX.Element {
   const toggleGroup = (p: string, heavy: boolean): void =>
     setOverrides((prev) => new Map(prev).set(p, !isOpen(p, heavy)))
 
-  const allPaths = useMemo(() => files.map((f) => f.path), [files])
-  const inlineOpts: InlineOpts = {
-    isResolved: (raw) => (resolveTarget(raw, allPaths) ?? index.resolvePath(raw)) !== null,
-    onNavigate: navigate,
-    onTag: openTag
-  }
+  const fileResolver = useStore((s) => s.fileResolver)
+  const resolveLink = useStore((s) => s.resolveLink)
+  const inlineOpts: InlineOpts = useMemo(
+    () => ({
+      isResolved: (raw) => resolveLink(raw) !== null,
+      onNavigate: navigate,
+      onTag: openTag
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fileResolver, index, navigate, openTag]
+  )
 
   // Group a flat backlink list by source note, then filter + sort.
   const groupAndSort = useMemo(() => {
-    const mtimeOf = (p: string): number => files.find((f) => f.path === p)?.mtime ?? 0
+    const mtimeByPath = new Map(files.map((f) => [f.path, f.mtime]))
     const q = filter.toLowerCase().trim()
     return (links: Backlink[]): [string, Backlink[]][] => {
       const bySource = new Map<string, Backlink[]>()
@@ -144,7 +148,7 @@ export function Backlinks({ path }: { path: string }): React.JSX.Element {
           ([, l]) => l[0].sourceName.toLowerCase().includes(q) || l.some((x) => x.context.toLowerCase().includes(q))
         )
       entries.sort((a, b) => {
-        if (sort === 'modified') return mtimeOf(b[0]) - mtimeOf(a[0])
+        if (sort === 'modified') return (mtimeByPath.get(b[0]) ?? 0) - (mtimeByPath.get(a[0]) ?? 0)
         const cmp = a[1][0].sourceName.localeCompare(b[1][0].sourceName)
         return sort === 'name-desc' ? -cmp : cmp
       })

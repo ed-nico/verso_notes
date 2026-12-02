@@ -3,7 +3,9 @@ import { useStore, templatesFromFiles } from '../store'
 import { dirname } from '../lib/links'
 import { fuzzyScore, searchNotes } from '../lib/search'
 import { REVEAL_LABEL } from '../lib/platform'
+import { copyRichText } from '../lib/richText'
 import { FolderPicker } from './FolderPicker'
+import { isComposing } from '../lib/ime'
 
 interface Item {
   id: string
@@ -16,11 +18,17 @@ interface Item {
   icon: string
   /** Section heading shown above the first item carrying it. */
   group?: string
-  run: () => void
+  run: (opts?: { side?: boolean }) => void
 }
 
+/** Mounted once at the app root; subscribes to nothing else while closed. */
 export function CommandPalette(): React.JSX.Element | null {
   const open = useStore((s) => s.paletteOpen)
+  if (!open) return null
+  return <CommandPaletteBody />
+}
+
+function CommandPaletteBody(): React.JSX.Element {
   const setPalette = useStore((s) => s.setPalette)
   const files = useStore((s) => s.files)
   const history = useStore((s) => s.history)
@@ -52,14 +60,9 @@ export function CommandPalette(): React.JSX.Element | null {
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (open) {
-      setQuery('')
-      setSel(0)
-      setMoving(null)
-      // focus after mount
-      setTimeout(() => inputRef.current?.focus(), 0)
-    }
-  }, [open])
+    const t = setTimeout(() => inputRef.current?.focus(), 0)
+    return () => clearTimeout(t)
+  }, [])
 
   const close = (): void => setPalette(false)
   const act = (fn: () => void): void => {
@@ -118,6 +121,17 @@ export function CommandPalette(): React.JSX.Element | null {
             run: () => act(() => void navigator.clipboard.writeText(`[[${nameOf(activePath)}]]`))
           },
           {
+            id: 'note-copy-rich',
+            label: 'Copy note as Rich Text',
+            icon: '⧉',
+            group: 'This note',
+            run: () =>
+              act(() => {
+                const md = useStore.getState().texts[activePath] ?? ''
+                void copyRichText(md)
+              })
+          },
+          {
             id: 'compile',
             label: 'Compile note from its links…',
             icon: '⧉',
@@ -158,7 +172,14 @@ export function CommandPalette(): React.JSX.Element | null {
       : []
     return [
       ...forNote,
-      { id: 'new', label: 'New note', icon: '＋', group: 'Create', run: () => act(() => void navigate(uniqueUntitled())) },
+      {
+        id: 'new',
+        label: 'New note',
+        keys: '⌘N',
+        icon: '＋',
+        group: 'Create',
+        run: (opts) => act(() => void navigate(uniqueUntitled(), opts?.side))
+      },
       ...templates.map((t) => ({
         id: `tmpl:${t.path}`,
         label: `New from template: ${t.name}`,
@@ -179,7 +200,6 @@ export function CommandPalette(): React.JSX.Element | null {
       { id: 'graph', label: 'Open Graph', icon: '⦿', group: 'Go to', run: () => act(() => openView('graph')) },
       { id: 'bases', label: 'Open Bases', icon: '▦', group: 'Go to', run: () => act(() => openView('database')) },
       { id: 'tags', label: 'Open Tags', icon: '#', group: 'Go to', run: () => act(() => openTag(null)) },
-      { id: 'tend', label: 'Open Tend — suggested links & vault gardening', icon: '❧', group: 'Go to', run: () => act(() => openView('tend')) },
       { id: 'assets', label: 'Open Assets', icon: '⧉', group: 'Go to', run: () => act(() => openView('assets')) },
       { id: 'zen', label: 'Zen mode — hide everything but the note', keys: '⌘⌥\\', icon: '◻', group: 'View', run: () => act(() => toggleZen()) },
       { id: 'sidebar', label: 'Toggle the sidebar', keys: '⌘\\', icon: '◧', group: 'View', run: () => act(() => useStore.getState().toggleSidebar()) },
@@ -189,10 +209,11 @@ export function CommandPalette(): React.JSX.Element | null {
       { id: 'settings', label: 'Open Settings', icon: '⚙', group: 'App', run: () => act(() => openModal('settings')) },
       { id: 'help', label: 'Open Help & shortcuts', icon: '?', group: 'App', run: () => act(() => openModal('help')) }
     ]
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- action references from store are stable
   }, [templates, files, activePath, isPinned])
 
   // Most-recently-opened notes (deduped, newest first), for the empty-query view.
+  const fileByPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files])
   const recent: Item[] = useMemo(() => {
     const seen = new Set<string>()
     const out: Item[] = []
@@ -202,22 +223,33 @@ export function CommandPalette(): React.JSX.Element | null {
       const p = e.path
       if (p === activePath || seen.has(p)) continue
       seen.add(p)
-      const f = files.find((x) => x.path === p)
+      const f = fileByPath.get(p)
       if (!f) continue
-      out.push({ id: `recent:${p}`, label: f.name, hint: dirname(p), icon: '◷', group: 'Recent', run: () => act(() => openNote(p)) })
+      out.push({
+        id: `recent:${p}`,
+        label: f.name,
+        hint: dirname(p),
+        icon: '◷',
+        group: 'Recent',
+        run: (opts) => act(() => (opts?.side ? openInSidePane(p) : openNote(p)))
+      })
     }
     return out
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history, activePath, files])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openNote/openInSidePane are stable
+  }, [history, activePath, fileByPath])
 
   const items: Item[] = useMemo(() => {
     const q = query.trim()
     if (!q) return [...recent, ...commands]
-    const cmdHits = commands
-      .map((c) => ({ c, s: fuzzyScore(q, c.label) }))
+    const ql = q.toLowerCase()
+    const scored = commands
+      .map((c) => ({ c, s: fuzzyScore(q, c.label), sub: c.label.toLowerCase().includes(ql) }))
       .filter((x) => x.s >= 0)
-      .sort((a, b) => b.s - a.s)
-      .map((x) => x.c)
+      .sort((a, b) => Number(b.sub) - Number(a.sub) || b.s - a.s)
+    // A command the query spells out (substring) is a strong hit; a scattered fuzzy
+    // match ("reading" → "REloAD … fInG…") is weak and must not outrank notes.
+    const strongCmds = scored.filter((x) => x.sub).map((x) => x.c)
+    const weakCmds = scored.filter((x) => !x.sub).map((x) => x.c)
     // Read `texts` imperatively: the map is mutated in place while typing, so a
     // subscription would never fire anyway — and the palette already re-renders
     // on every query keystroke, which is exactly when this needs to be fresh.
@@ -230,26 +262,34 @@ export function CommandPalette(): React.JSX.Element | null {
       hint: h.snippet || h.path,
       icon: '▢',
       group: 'Notes',
-      run: () => act(() => openNote(h.path))
+      run: (opts) => act(() => (opts?.side ? openInSidePane(h.path) : openNote(h.path)))
     }))
     const create: Item[] = files.some((f) => f.name.toLowerCase() === q.toLowerCase())
       ? []
-      : [{ id: 'create', label: `Create note “${q}”`, icon: '＋', run: () => act(() => void navigate(q)) }]
-    return [...cmdHits, ...noteHits, ...create]
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      : [
+          {
+            id: 'create',
+            label: `Create note “${q}”`,
+            icon: '＋',
+            run: (opts) => act(() => void navigate(q, opts?.side))
+          }
+        ]
+    // A note whose NAME starts with the query is what you meant — it goes first.
+    const nameHit = (it: Item): boolean => it.label.toLowerCase().startsWith(ql)
+    const topNotes = noteHits.filter(nameHit)
+    const otherNotes = noteHits.filter((it) => !nameHit(it))
+    return [...topNotes, ...strongCmds, ...otherNotes, ...weakCmds, ...create]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- openNote/openInSidePane/navigate are stable
   }, [query, commands, recent, files])
 
   useEffect(() => {
     if (sel >= items.length) setSel(Math.max(0, items.length - 1))
   }, [items.length, sel])
 
-  // True when the selection last moved by keyboard — only then do we auto-scroll
-  // (scrolling on hover-driven selection would fight the user's mouse wheel).
-  // Must be declared before the early return: hooks can't be conditional.
   const kbdNav = useRef(false)
 
-  if (!open) return null
   const onKey = (e: React.KeyboardEvent): void => {
+    if (isComposing(e)) return
     if (e.key === 'Escape') return e.preventDefault(), close()
     if (e.key === 'ArrowDown') {
       e.preventDefault()
@@ -263,7 +303,7 @@ export function CommandPalette(): React.JSX.Element | null {
     }
     if (e.key === 'Enter') {
       e.preventDefault()
-      items[sel]?.run()
+      items[sel]?.run({ side: e.metaKey || e.ctrlKey })
     }
   }
 
@@ -271,11 +311,11 @@ export function CommandPalette(): React.JSX.Element | null {
 
   return (
     <div className="palette-overlay" onMouseDown={close}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Command palette" onMouseDown={(e) => e.stopPropagation()}>
         <input
           ref={inputRef}
           className="palette-input"
-          placeholder="Search notes or run a command…"
+          placeholder="Search notes or run a command… (⌘↵ opens beside)"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
@@ -287,35 +327,31 @@ export function CommandPalette(): React.JSX.Element | null {
           {items.length === 0 && <div className="palette-empty">No matches</div>}
           {items.map((it, i) => (
             <div key={'w:' + it.id}>
-              {/* A heading whenever the group changes — with note actions, commands
-                  and search results in one list, unlabelled runs read as noise. */}
               {it.group && it.group !== items[i - 1]?.group && <div className="palette-group">{it.group}</div>}
-            <div
-              key={it.id}
-              className={'palette-item' + (i === sel ? ' sel' : '')}
-              // Keep the keyboard selection in view — the list is scrollable and
-              // arrow-key users otherwise lose the highlight below the fold.
-              ref={
-                i === sel
-                  ? (el) => {
-                      if (kbdNav.current) el?.scrollIntoView({ block: 'nearest' })
-                    }
-                  : undefined
-              }
-              onMouseEnter={() => {
-                kbdNav.current = false
-                setSel(i)
-              }}
-              onMouseDown={(e) => {
-                e.preventDefault()
-                it.run()
-              }}
-            >
-              <span className="palette-icon">{it.icon}</span>
-              <span className="palette-label">{it.label}</span>
-              {it.hint && <span className="palette-hint">{it.hint}</span>}
-              {it.keys && <span className="palette-keys">{it.keys}</span>}
-            </div>
+              <div
+                key={it.id}
+                className={'palette-item' + (i === sel ? ' sel' : '')}
+                ref={
+                  i === sel
+                    ? (el) => {
+                        if (kbdNav.current) el?.scrollIntoView({ block: 'nearest' })
+                      }
+                    : undefined
+                }
+                onMouseEnter={() => {
+                  kbdNav.current = false
+                  setSel(i)
+                }}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  it.run({ side: e.metaKey || e.ctrlKey })
+                }}
+              >
+                <span className="palette-icon">{it.icon}</span>
+                <span className="palette-label">{it.label}</span>
+                {it.hint && <span className="palette-hint">{it.hint}</span>}
+                {it.keys && <span className="palette-keys">{it.keys}</span>}
+              </div>
             </div>
           ))}
         </div>

@@ -1,6 +1,5 @@
 import { useStore } from '../store'
 import { renderInline } from './InlineMarkdown'
-import { resolveTarget } from '../lib/links'
 import { formatShort } from '../lib/dates'
 import type { Todo } from '../lib/todos'
 
@@ -8,12 +7,14 @@ export function TodoItem({ todo, showDate = false }: { todo: Todo; showDate?: bo
   const toggleTask = useStore((s) => s.toggleTask)
   const openNote = useStore((s) => s.openNote)
   const openInSidePane = useStore((s) => s.openInSidePane)
-  const files = useStore((s) => s.files)
   const navigate = useStore((s) => s.navigate)
   const openTag = useStore((s) => s.openTag)
-  const index = useStore((s) => s.index)
-  const isResolved = (raw: string): boolean =>
-    (resolveTarget(raw, files.map((f) => f.path)) ?? index.resolvePath(raw)) !== null
+  const resolveLink = useStore((s) => s.resolveLink)
+  // Subscribe to `files` + `index` so link styling refreshes when files or aliases change.
+  useStore((s) => s.fileResolver)
+  useStore((s) => s.index)
+  const isResolved = (raw: string): boolean => resolveLink(raw) !== null
+  const openSource = (side: boolean): void => (side ? openInSidePane(todo.sourcePath) : openNote(todo.sourcePath))
   return (
     <div className={'todo-item' + (todo.checked ? ' done' : '')}>
       <input type="checkbox" checked={todo.checked} onChange={() => toggleTask(todo.sourcePath, todo.line)} />
@@ -31,7 +32,15 @@ export function TodoItem({ todo, showDate = false }: { todo: Todo; showDate?: bo
       {/* ⌘/Ctrl-click opens a split, like every other note link in the app. */}
       <span
         className="todo-source"
-        onClick={(e) => (e.metaKey || e.ctrlKey ? openInSidePane(todo.sourcePath) : openNote(todo.sourcePath))}
+        role="link"
+        tabIndex={0}
+        onClick={(e) => openSource(e.metaKey || e.ctrlKey)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            openSource(e.metaKey || e.ctrlKey)
+          }
+        }}
       >
         {todo.sourceName}
       </span>

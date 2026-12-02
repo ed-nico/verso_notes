@@ -321,3 +321,92 @@ describe('streaming vault hydration', () => {
     expect(useStore.getState().loadedCount).toBe(120)
   })
 })
+
+describe('task checkmark toggling', () => {
+  it('updates texts and query index synchronously across rapid consecutive toggles without unticking prior items', async () => {
+    const path = 'Weekly Review — 2026-11-29.md'
+    const initial = [
+      '---',
+      'type: Review',
+      'date: 2026-11-29',
+      '---',
+      '',
+      '# Weekly Review — 2026-11-29',
+      '',
+      '- [ ] Clear inbox',
+      '* [ ] Review calendar',
+      '1. [ ] Plan priorities',
+      '- [ ] Archive completed projects'
+    ].join('\n')
+    diskVault[path] = initial
+    seed({ [path]: initial })
+    writeDelay = 25
+
+    // Fire three rapid toggles back-to-back without awaiting disk I/O between clicks,
+    // checking that `index.runQuery` reflects each toggle on the exact same tick.
+    const p1 = useStore.getState().toggleTask(path, 7)
+    expect(
+      useStore
+        .getState()
+        .index.runQuery('todo OR done')
+        .blocks.map((b) => b.checked)
+    ).toEqual([true, false, false, false])
+
+    const p2 = useStore.getState().toggleTask(path, 8)
+    expect(
+      useStore
+        .getState()
+        .index.runQuery('todo OR done')
+        .blocks.map((b) => b.checked)
+    ).toEqual([true, true, false, false])
+
+    const p3 = useStore.getState().toggleTask(path, 9)
+    expect(
+      useStore
+        .getState()
+        .index.runQuery('todo OR done')
+        .blocks.map((b) => b.checked)
+    ).toEqual([true, true, true, false])
+
+    await Promise.all([p1, p2, p3])
+    expect(useStore.getState().texts[path]).toContain('- [x] Clear inbox')
+    expect(useStore.getState().texts[path]).toContain('* [x] Review calendar')
+    expect(useStore.getState().texts[path]).toContain('1. [x] Plan priorities')
+    expect(useStore.getState().texts[path]).toContain('- [ ] Archive completed projects')
+  })
+
+  it('never lets a stale watcher change event clobber checkboxes ticked while write/read is in flight', async () => {
+    const path = 'Weekly Review — 2026-11-29.md'
+    const t0 = '- [ ] One\n- [ ] Two\n- [ ] Three\n'
+    diskVault[path] = t0
+    seed({ [path]: t0 })
+    writeDelay = 30
+
+    // Tick item 1, and simulate a delayed watcher echo from write #1 reading stale
+    // disk bytes right as the user ticks items 2 and 3.
+    const w1 = useStore.getState().toggleTask(path, 0)
+    diskVault[path] = '- [x] One\n- [ ] Two\n- [ ] Three\n'
+
+    let resolveStaleRead!: (v: { path: string; text: string } | null) => void
+    verso.readNote.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveStaleRead = r
+        })
+    )
+
+    // Suppose a watcher event fires between writes, then user ticks items 2 & 3
+    // before `readNote` resolves with the old 1-item-ticked disk snapshot.
+    await w1
+    const echoPromise = useStore.getState().applyFileEvent({
+      type: 'change',
+      file: { path, name: 'Weekly Review — 2026-11-29', mtime: 2 }
+    })
+    const w2 = useStore.getState().toggleTask(path, 1)
+    const w3 = useStore.getState().toggleTask(path, 2)
+    resolveStaleRead({ path, text: '- [x] One\n- [ ] Two\n- [ ] Three\n' })
+
+    await Promise.all([echoPromise, w2, w3])
+    expect(useStore.getState().texts[path]).toBe('- [x] One\n- [x] Two\n- [x] Three\n')
+  })
+})

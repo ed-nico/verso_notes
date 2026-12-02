@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { formatLong, todayISO } from '../lib/dates'
+import { isComposing } from '../lib/ime'
 
 /**
  * Quick capture (⌘⇧T): drop a task into today's daily note from anywhere in the
@@ -38,7 +39,13 @@ export function QuickTask({ onClose }: { onClose: () => void }): React.JSX.Eleme
 
   return (
     <div className="modal-overlay qt-overlay" onMouseDown={onClose}>
-      <div className="qt-bar" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className="qt-bar"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Add a task to today"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="qt-head">
           <span className="qt-title">Add a task to today</span>
           <span className="qt-date">{formatLong(todayISO())}</span>
@@ -50,6 +57,7 @@ export function QuickTask({ onClose }: { onClose: () => void }): React.JSX.Eleme
           placeholder="What needs doing?"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
+            if (isComposing(e)) return
             if (e.key === 'Enter') {
               e.preventDefault()
               void submit(e.metaKey || e.ctrlKey)

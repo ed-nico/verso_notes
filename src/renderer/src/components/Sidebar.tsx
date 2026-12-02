@@ -15,7 +15,6 @@ import {
   Sun,
   CircleCheck,
   Waypoints,
-  Sprout,
   Hash,
   Images,
   Table2,
@@ -478,7 +477,10 @@ export function Sidebar(): React.JSX.Element {
       </div>
       <div className="sidebar-nav">
         <div className="nav-grid">
-          <button className={'nav-item' + (view === 'journal' ? ' active' : '')} onClick={() => openView('journal')}>
+          <button
+            className={'nav-item nav-journal' + (view === 'journal' ? ' active' : '')}
+            onClick={() => openView('journal')}
+          >
             <Sun /> Journal
           </button>
           <button className={'nav-item' + (view === 'todos' ? ' active' : '')} onClick={() => openView('todos')}>
@@ -486,9 +488,6 @@ export function Sidebar(): React.JSX.Element {
           </button>
           <button className={'nav-item' + (view === 'graph' ? ' active' : '')} onClick={() => openView('graph')}>
             <Waypoints /> Graph
-          </button>
-          <button className={'nav-item' + (view === 'tend' ? ' active' : '')} onClick={() => openView('tend')}>
-            <Sprout /> Tend
           </button>
           <button className={'nav-item' + (view === 'tags' ? ' active' : '')} onClick={() => openView('tags')}>
             <Hash /> Tags

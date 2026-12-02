@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useStore } from '../store'
 import { assetUrl } from '../lib/assets'
+import { useThrottled } from '../lib/useThrottled'
 import type { AssetFile } from '@shared/types'
 
 type SortKey = 'name' | 'added' | 'size' | 'ext'
@@ -20,7 +21,7 @@ export function AssetsView(): React.JSX.Element {
   // `texts` is mutated IN PLACE on the typing hot path, so subscribing to the map
   // itself would never fire — this view would keep showing "unused" for an asset
   // you just referenced. Subscribe to the tick and read the map imperatively.
-  const textsTick = useStore((s) => s.textsTick)
+  const textsTick = useThrottled(useStore((s) => s.textsTick), 800)
   const files = useStore((s) => s.files)
   const openNote = useStore((s) => s.openNote)
   const openPdf = useStore((s) => s.openPdf)
@@ -33,7 +34,8 @@ export function AssetsView(): React.JSX.Element {
   const refresh = (): void => void window.verso.listAssets().then(setAssets)
   useEffect(refresh, [])
 
-  const nameOf = (p: string): string => files.find((f) => f.path === p)?.name ?? p.replace(/\.md$/i, '')
+  const namesByPath = useMemo(() => new Map(files.map((f) => [f.path, f.name])), [files])
+  const nameOf = (p: string): string => namesByPath.get(p) ?? p.replace(/\.md$/i, '')
 
   // Which notes reference each asset (by relative path or filename). Names with
   // spaces are usually linked URL-encoded (`assets/my%20photo.png`) — match that

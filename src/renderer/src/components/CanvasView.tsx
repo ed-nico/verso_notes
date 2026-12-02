@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
+import { registerFlusher } from '../lib/flushbus'
 import { renderInline } from './InlineMarkdown'
 import { openLinkTarget } from '../lib/openLink'
-import { resolveTarget } from '../lib/links'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import {
   defaultSize,
@@ -77,8 +77,11 @@ interface Linking {
 }
 
 function CanvasSurface({ path }: { path: string }): React.JSX.Element {
-  const files = useStore((s) => s.files)
   const index = useStore((s) => s.index)
+  const fileResolver = useStore((s) => s.fileResolver)
+  void index
+  void fileResolver
+  const resolveLink = useStore((s) => s.resolveLink)
   const navigate = useStore((s) => s.navigate)
   const openNote = useStore((s) => s.openNote)
   const canvasName = useStore((s) => s.canvases.find((c) => c.path === path)?.name ?? 'Canvas')
@@ -105,6 +108,8 @@ function CanvasSurface({ path }: { path: string }): React.JSX.Element {
   const undoStack = useRef<CanvasDoc[]>([])
   const redoStack = useRef<CanvasDoc[]>([])
   const dirtyRef = useRef(false)
+  /** The write chain: each flush runs after the previous one lands, in order. */
+  const inFlight = useRef<Promise<void>>(Promise.resolve())
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // ---- transform (kept in a ref for synchronous reads during wheel/pan bursts) ----
@@ -132,15 +137,29 @@ function CanvasSurface({ path }: { path: string }): React.JSX.Element {
     }
   }, [path, setT])
 
-  const flush = useCallback((): void => {
+  const flushNow = useCallback(async (): Promise<void> => {
     if (saveTimer.current) {
       clearTimeout(saveTimer.current)
       saveTimer.current = null
     }
-    if (!dirtyRef.current) return
+    // Nothing new to write — but a write may still be IN FLIGHT (dirty is cleared
+    // before the IPC resolves), and a caller awaiting this (window close, vault
+    // switch) must wait for it rather than be told "done" early.
+    if (!dirtyRef.current) return inFlight.current
     dirtyRef.current = false
-    void window.verso.writeCanvas(path, docRef.current)
+    const doc = docRef.current
+    const run = inFlight.current.then(async () => {
+      const res = await window.verso.writeCanvas(path, doc)
+      if (!res.ok) {
+        dirtyRef.current = true // keep it dirty so the next flush retries
+        useStore.setState({ saveError: `Couldn't save ${path}: ${res.error}` })
+      }
+    })
+    inFlight.current = run
+    return run
   }, [path])
+  const flush = useCallback((): void => void flushNow(), [flushNow])
+  useEffect(() => registerFlusher(flushNow), [flushNow])
 
   const markDirty = useCallback((): void => {
     dirtyRef.current = true
@@ -612,12 +631,15 @@ function CanvasSurface({ path }: { path: string }): React.JSX.Element {
   }, [deleteSelection, duplicateSelection, redo, resetZoom, undo, zoomTo])
 
   // Inline markdown rendering options for text cards (wikilinks resolve + navigate).
-  const filePaths = files.map((f) => f.path)
-  const renderOpts = {
-    isResolved: (raw: string): boolean => !!(resolveTarget(raw, filePaths) ?? index.resolvePath(raw)),
-    onNavigate: (raw: string): void => void navigate(raw),
-    noPreview: true
-  }
+  const renderOpts = useMemo(
+    () => ({
+      isResolved: (raw: string): boolean => resolveLink(raw) !== null,
+      onNavigate: (raw: string): void => void navigate(raw),
+      noPreview: true
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- index/fileResolver drive link resolution
+    [resolveLink, navigate, index, fileResolver]
+  )
 
   const openFileNode = useCallback(
     (file: string, e: React.MouseEvent): void => {
@@ -626,6 +648,22 @@ function CanvasSurface({ path }: { path: string }): React.JSX.Element {
     },
     [openNote]
   )
+
+  const onSelectEdge = useCallback((id: string, additive: boolean): void => {
+    setSelection((s) => ({
+      nodes: additive ? s.nodes : new Set(),
+      edges: additive ? new Set(s.edges).add(id) : new Set([id])
+    }))
+  }, [])
+
+  const onStartEditNode = useCallback((id: string): void => {
+    setEditingId(id)
+  }, [])
+
+  const onNodeContextMenu = useCallback((id: string, x: number, y: number): void => {
+    if (!selectionRef.current.nodes.has(id)) setSelection({ nodes: new Set([id]), edges: new Set() })
+    setMenu({ x, y, nodeId: id })
+  }, [])
 
   if (!loaded) return <div className="view-loading">Loading canvas…</div>
 
@@ -667,12 +705,7 @@ function CanvasSurface({ path }: { path: string }): React.JSX.Element {
           doc={doc}
           selection={selection}
           linking={linking}
-          onSelectEdge={(id, additive) =>
-            setSelection((s) => ({
-              nodes: additive ? s.nodes : new Set(),
-              edges: additive ? new Set(s.edges).add(id) : new Set([id])
-            }))
-          }
+          onSelectEdge={onSelectEdge}
         />
         {doc.nodes.map((node) => (
           <NodeCard
@@ -680,19 +713,15 @@ function CanvasSurface({ path }: { path: string }): React.JSX.Element {
             node={node}
             selected={selection.nodes.has(node.id)}
             editing={editingId === node.id}
-            zoom={transform.zoom}
             renderOpts={renderOpts}
             noteText={node.type === 'file' ? useStore.getState().texts[node.file] : undefined}
             onPointerDown={onNodePointerDown}
             onResizePointerDown={onResizePointerDown}
             onPortPointerDown={onPortPointerDown}
-            onStartEdit={(id) => setEditingId(id)}
+            onStartEdit={onStartEditNode}
             onCommitText={commitNodeText}
             onOpenFile={openFileNode}
-            onContextMenu={(id, x, y) => {
-              if (!selection.nodes.has(id)) setSelection({ nodes: new Set([id]), edges: new Set() })
-              setMenu({ x, y, nodeId: id })
-            }}
+            onContextMenu={onNodeContextMenu}
           />
         ))}
       </div>
@@ -839,7 +868,7 @@ function nodeMenuItems(
 
 // ---- edges ----
 
-function EdgesLayer({
+const EdgesLayer = memo(function EdgesLayer({
   doc,
   selection,
   linking,
@@ -902,7 +931,7 @@ function EdgesLayer({
         })()}
     </svg>
   )
-}
+})
 
 // ---- a single node card ----
 
@@ -910,7 +939,6 @@ interface NodeCardProps {
   node: CanvasNode
   selected: boolean
   editing: boolean
-  zoom: number
   renderOpts: { isResolved: (raw: string) => boolean; onNavigate: (raw: string) => void; noPreview: boolean }
   noteText: string | undefined
   onPointerDown: (e: React.PointerEvent, id: string) => void
@@ -1063,9 +1091,10 @@ const NodeCard = memo(function NodeCard({
 })
 
 function LinkCard({ url, onEdit }: { url: string; onEdit: () => void }): React.JSX.Element {
+  const smartTitles = useStore((s) => s.smartLinkTitles)
   const [title, setTitle] = useState<string | null>(() => titleCache.get(url) ?? null)
   useEffect(() => {
-    if (!url || titleCache.has(url)) return
+    if (!smartTitles || !url || titleCache.has(url)) return
     let alive = true
     void window.verso.fetchTitle(url).then((t) => {
       if (!alive) return
@@ -1076,7 +1105,7 @@ function LinkCard({ url, onEdit }: { url: string; onEdit: () => void }): React.J
     return () => {
       alive = false
     }
-  }, [url])
+  }, [url, smartTitles])
   let host = url
   try {
     host = new URL(url).host
@@ -1092,12 +1121,16 @@ function LinkCard({ url, onEdit }: { url: string; onEdit: () => void }): React.J
   }
   return (
     <div className="canvas-link" onDoubleClick={onEdit}>
-      <img
-        className="canvas-link-favicon"
-        src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`}
-        alt=""
-        onError={(e) => (e.currentTarget.style.visibility = 'hidden')}
-      />
+      {/* The favicon is a request to Google naming the linked site, so it follows the
+          same opt-in as fetching link titles — off means Verso stays offline. */}
+      {smartTitles && (
+        <img
+          className="canvas-link-favicon"
+          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`}
+          alt=""
+          onError={(e) => (e.currentTarget.style.visibility = 'hidden')}
+        />
+      )}
       <div className="canvas-link-text">
         <div className="canvas-link-title">{title || host}</div>
         <a

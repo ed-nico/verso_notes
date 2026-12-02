@@ -125,7 +125,7 @@
 
 /* ---------- Todos ---------- */
 .todos-doc {
-  max-width: 720px;
+  max-width: var(--doc-width, calc(760px + 2cm));
 }
 .todos-head {
   display: flex;
@@ -194,6 +194,8 @@
 .todo-item.done .todo-text {
   color: var(--text-faint);
   text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+  text-decoration-thickness: 1px;
 }
 .todo-text {
   flex: 1;
@@ -226,7 +228,9 @@ html[data-theme='light'] {
   --bg-hover: #ececea;
   --text: #26262b;
   --text-dim: #6b6b74;
-  --text-faint: #a3a3ab;
+  /* ≥3:1 on --bg: the old #a3a3ab measured 2.4:1 — dates and counts in this colour
+     were close to unreadable. */
+  --text-faint: #85858e;
   /* Hairlines want to be FAINTER on a light ground than a dark one: dark-on-light
      reads heavier at the same percentage. */
   --border: color-mix(in srgb, var(--text) 11%, transparent);
@@ -241,6 +245,9 @@ html[data-theme='light'] {
   --shadow-sm: 0 1px 2px rgba(24, 24, 34, 0.08), 0 3px 10px rgba(24, 24, 34, 0.07);
   --shadow-md: 0 2px 6px rgba(24, 24, 34, 0.07), 0 10px 26px rgba(24, 24, 34, 0.11);
   --shadow-lg: 0 6px 16px rgba(24, 24, 34, 0.09), 0 24px 52px rgba(24, 24, 34, 0.16);
+  --glass-bg: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+  --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --sheet-shadow: 0 1px 2px rgba(24, 24, 34, 0.05), 0 6px 18px rgba(24, 24, 34, 0.05);
 }
 
 /* Paper — a warm LIGHT theme: cream canvas, ink-brown text, aged-paper borders.
@@ -259,7 +266,7 @@ html[data-theme='paper'] {
   --bg-hover: #ded3ba;
   --text: #2b2721;
   --text-dim: #635b4c;
-  --text-faint: #918876;
+  --text-faint: #7f7665; /* ≥3:1 on the cream ground (was #918876, ~2.7:1) */
   --border: color-mix(in srgb, var(--text) 14%, transparent);
   --border-strong: color-mix(in srgb, var(--text) 24%, transparent);
   --sel-bg: color-mix(in srgb, var(--accent) 15%, transparent);
@@ -273,6 +280,9 @@ html[data-theme='paper'] {
   --shadow-sm: 0 1px 2px rgba(58, 44, 26, 0.08), 0 3px 10px rgba(58, 44, 26, 0.07);
   --shadow-md: 0 2px 6px rgba(58, 44, 26, 0.08), 0 10px 26px rgba(58, 44, 26, 0.12);
   --shadow-lg: 0 6px 16px rgba(58, 44, 26, 0.1), 0 24px 52px rgba(58, 44, 26, 0.17);
+  --glass-bg: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+  --glass-edge: inset 0 1px 0 rgba(255, 252, 244, 0.65);
+  --sheet-shadow: 0 1px 3px rgba(58, 44, 26, 0.07), 0 6px 18px rgba(58, 44, 26, 0.07);
 }
 
 /* Option-chip hues for the LIGHT themes (light and paper both): the dark set is
@@ -542,11 +552,14 @@ html[data-theme='paper'] .scroll-area {
   z-index: 200;
   width: 500px;
   max-width: calc(100vw - 24px);
-  background: var(--bg-elevated);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 12px;
   padding: 14px 16px;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--glass-edge), var(--shadow-lg);
+  animation: float-in 0.13s cubic-bezier(0.16, 1, 0.3, 1);
   /* Interactive: you can move into it and scroll the note. */
   pointer-events: auto;
 }
@@ -624,9 +637,6 @@ html[data-theme='paper'] .scroll-area {
   padding: 2px 6px;
   font-size: 10px;
   color: var(--text-faint);
-}
-.hp-pill.wc {
-  color: var(--text-dim);
 }
 
 /* ---------- Markdown links ---------- */

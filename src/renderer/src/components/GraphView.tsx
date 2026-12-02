@@ -3,54 +3,11 @@ import ForceGraph2D from './LazyForceGraph'
 import { useStore } from '../store'
 import type { GraphNode, GraphLink } from '../lib/vault'
 import { VaultLoadingNote } from './VaultLoading'
+import { useGraphColors } from '../lib/graphColors'
 
 /** A force-graph link's endpoint is a node id until the lib mutates it into a node object. */
 const endpointId = (e: unknown): string =>
   typeof e === 'object' && e !== null ? (e as { id: string }).id : (e as string)
-
-/** The palette slice the canvas graphs paint with, resolved from the CSS variables. */
-export interface GraphColors {
-  bg: string
-  text: string
-  textDim: string
-  textFaint: string
-  border: string
-  bgHover: string
-  accent: string
-  accentDim: string
-  link: string
-}
-
-const readGraphColors = (): GraphColors => {
-  const css = getComputedStyle(document.documentElement)
-  const v = (name: string): string => css.getPropertyValue(name).trim()
-  return {
-    bg: v('--bg'),
-    text: v('--text'),
-    textDim: v('--text-dim'),
-    textFaint: v('--text-faint'),
-    border: v('--border'),
-    bgHover: v('--bg-hover'),
-    accent: v('--accent'),
-    accentDim: v('--accent-dim'),
-    link: v('--link')
-  }
-}
-
-/** Resolved theme/accent colors for canvas drawing (canvas can't use `var(...)`). App.tsx
- *  writes `data-theme` and the accent variables onto the root element in its own effects,
- *  which run *after* a child component's — so re-read one frame later, once the new
- *  palette is actually on the DOM. */
-export function useGraphColors(): GraphColors {
-  const theme = useStore((s) => s.theme)
-  const accent = useStore((s) => s.accent)
-  const [colors, setColors] = useState(readGraphColors)
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => setColors(readGraphColors()))
-    return () => cancelAnimationFrame(raf)
-  }, [theme, accent])
-  return colors
-}
 
 export function GraphView(): React.JSX.Element {
   const index = useStore((s) => s.index)

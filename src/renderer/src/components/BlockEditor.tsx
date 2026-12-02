@@ -1,11 +1,19 @@
-import { useRef, useState, useEffect, useMemo, useReducer } from 'react'
+import { useRef, useState, useEffect, useMemo, useReducer, useCallback } from 'react'
 import { useStore, templatesFromFiles } from '../store'
-import { basename, dirname, resolveTarget, stripMd } from '../lib/links'
+import { basename, dirname, stripMd } from '../lib/links'
 import { applyTemplate } from '../lib/templates'
 import { fileToBase64 } from '../lib/assets'
 import { noteBus } from '../lib/notebus'
+import { registerFlusher } from '../lib/flushbus'
 import { blockClip } from '../lib/blockclip'
-import { parseFrontmatter } from '../lib/frontmatter'
+import { frontmatterRawFast, parseFrontmatter } from '../lib/frontmatter'
+import {
+  blocksToClipboard,
+  copyRichClipboard,
+  htmlToMarkdown,
+  inlineMarkdownToHtml,
+  markdownToCleanPlain
+} from '../lib/richText'
 import { escapeRegExp } from '../lib/md'
 import { subscribeSpell, resetSpell } from '../lib/spell'
 import { parseVideoUrl, formatTimestamp, videoKey } from '../lib/video'
@@ -14,7 +22,7 @@ import { renderInline } from './InlineMarkdown'
 import { BlockRow, type AcSuggestion, type FindMatch, type RowApi } from './BlockRow'
 import { useBlockDrag } from './useBlockDrag'
 import { useFindReplace } from './useFindReplace'
-import type { CaretPos, PendingCaret } from './caret'
+import { renderedToRawOffset, type CaretPos, type PendingCaret } from './caret'
 import { VideoEmbed } from './VideoEmbed'
 import { ContextMenu } from './ContextMenu'
 import { EntityCard } from './EntityCard'
@@ -61,12 +69,15 @@ import {
   TABLE_TEMPLATE,
   visibleBlocks
 } from '../lib/blocks'
+import { isComposing } from '../lib/ime'
 
 /**
  * The popup under a block. `link` = `[[` wikilink picker; `slash-menu` = the `/`
  * command menu; `slash-template` = the template list shown after picking "Insert
  * template" from that menu.
  */
+const FIELD_SIZING = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')
+
 interface AcState {
   id: number
   query: string
@@ -109,25 +120,67 @@ function tagAvatarColor(name: string): string {
 }
 
 /**
- * The character offset within `root`'s text at viewport point (x, y), or null if it
- * can't be determined. Used so clicking a rendered block lands the caret where you
- * clicked (clicking past the text returns the end). Offsets are against the rendered
- * text, which matches the raw text for plain prose.
+ * Extract rendered text (excluding `[data-caret-skip]` badges like `.entity-badge`)
+ * and compute the character offset at viewport point `(x, y)` within that rendered text.
  */
-function caretOffsetAt(root: HTMLElement, x: number, y: number): number | null {
+function renderedTextAndOffset(
+  root: HTMLElement,
+  x: number,
+  y: number
+): { text: string; offset: number | null } {
   const doc = root.ownerDocument as Document & {
     caretRangeFromPoint?: (x: number, y: number) => Range | null
   }
   const range = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(x, y) : null
-  if (!range || !root.contains(range.startContainer)) return null
-  let total = 0
+  const inRoot = !!range && root.contains(range.startContainer)
+  let text = ''
+  let offset: number | null = null
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let node: Node | null
   while ((node = walker.nextNode())) {
-    if (node === range.startContainer) return total + range.startOffset
-    total += (node.textContent ?? '').length
+    if (node.parentElement?.closest('[data-caret-skip]')) {
+      if (inRoot && node === range!.startContainer) offset = text.length
+      continue
+    }
+    if (inRoot && node === range!.startContainer) offset = text.length + range!.startOffset
+    text += node.textContent ?? ''
   }
-  return null
+  return { text, offset }
+}
+
+/**
+ * Character span `[start, end]` within `root`'s rendered text covered by `range`
+ * (skipping `[data-caret-skip]` badges), or `null` if `range` doesn't touch `root`.
+ */
+function selectedRenderedSpan(
+  root: HTMLElement,
+  range: Range
+): { text: string; start: number; end: number; startedBefore: boolean } | null {
+  if (!range.intersectsNode(root)) return null
+  const startedBefore = range.comparePoint(root, 0) === 0 && range.startContainer !== root
+  const doc = root.ownerDocument
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let text = ''
+  let start: number | null = null
+  let end: number | null = null
+  let node: Node | null
+  while ((node = walker.nextNode())) {
+    if (node.parentElement?.closest('[data-caret-skip]')) continue
+    const len = (node.textContent ?? '').length
+    if (range.comparePoint(node, len) >= 0 && range.comparePoint(node, 0) <= 0) {
+      const sOff =
+        range.startContainer === node ? range.startOffset : range.comparePoint(node, 0) === 0 ? 0 : len
+      const eOff =
+        range.endContainer === node ? range.endOffset : range.comparePoint(node, len) === 0 ? len : 0
+      if (start === null) start = text.length + sOff
+      end = text.length + eOff
+    }
+    text += node.textContent ?? ''
+  }
+  if (start === null || end === null) {
+    return { text, start: 0, end: text.length, startedBefore }
+  }
+  return { text, start: Math.min(start, end), end: Math.max(start, end), startedBefore }
 }
 
 /**
@@ -193,44 +246,33 @@ function caretLine(ta: HTMLTextAreaElement): { atFirst: boolean; atLast: boolean
 }
 
 /**
- * The 1-based number to display for an ordered-list item: its position within the current
- * run of same-level ordered siblings. Deeper children are skipped; a shallower level or a
- * non-ordered sibling at the same level ends the run (so each contiguous `1.`-list restarts).
+ * Single-pass O(N) computation of hierarchical (legal-style) labels for ordered
+ * items (`1`, `1.1`, `1.1.1`, `2`, `2.1`). Nesting under a non-ordered bullet
+ * starts a fresh chain, matching the exact semantics of a per-item ancestor walk.
  */
-function orderedNumber(blocks: Block[], index: number): number {
-  const level = blocks[index].level
-  let n = 1
-  for (let i = index - 1; i >= 0; i--) {
-    const p = blocks[i]
-    if (p.level < level) break
-    if (p.level === level) {
-      if (p.type === 'bullet' && p.ordered) n++
-      else break
+function computeOrderedLabels(blocks: Block[]): Map<number, string> {
+  const out = new Map<number, string>()
+  const counts: number[] = []
+  const lastIdx: number[] = []
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]
+    const L = b.level
+    counts.length = L + 1
+    if (b.type === 'bullet' && b.ordered) {
+      const own = (counts[L] ?? 0) + 1
+      counts[L] = own
+      let parent = -1
+      for (let k = 0; k < L; k++) {
+        if ((lastIdx[k] ?? -1) > parent) parent = lastIdx[k]!
+      }
+      const pLabel = parent >= 0 ? out.get(parent) : undefined
+      out.set(i, pLabel ? pLabel + '.' + own : String(own))
+    } else {
+      counts[L] = 0
     }
+    lastIdx[L] = i
   }
-  return n
-}
-
-/**
- * Hierarchical (legal-style) label for an ordered item: prefixes the numbers of its
- * ordered ancestors, e.g. `1`, `1.1`, `1.1.1`, `2`, `2.1`. Nesting under a non-ordered
- * bullet starts a fresh chain (no prefix), so only ordered ancestors contribute a segment.
- */
-function orderedLabel(blocks: Block[], index: number): string {
-  const own = orderedNumber(blocks, index)
-  const level = blocks[index].level
-  if (level === 0) return String(own)
-  let parent = -1
-  for (let j = index - 1; j >= 0; j--) {
-    if (blocks[j].level < level) {
-      parent = j
-      break
-    }
-  }
-  if (parent >= 0 && blocks[parent].type === 'bullet' && blocks[parent].ordered) {
-    return orderedLabel(blocks, parent) + '.' + own
-  }
-  return String(own)
+  return out
 }
 
 /** The caret/selection to restore alongside a document state, so undo/redo lands the
@@ -254,36 +296,74 @@ function isTitleDup(b: Block, path: string): boolean {
   return norm(b.text) === norm(stripMd(basename(path)))
 }
 
-export function BlockEditor({
-  path,
-  toolbar = 'always'
-}: {
+type BlockEditorProps = {
   path: string
   /** 'always' renders the bar inside this editor (a normal note). 'none' omits
    *  it — the journal stacks an editor per day and hosts ONE lifted bar instead,
    *  which this editor still drives through lib/formatbus while focused. */
   toolbar?: 'always' | 'none'
-}): React.JSX.Element {
+  /** Focus the first block immediately on mount (e.g. clicking "Write" on a blank journal day). */
+  autoFocus?: boolean
+}
+
+/**
+ * Gate: a note that EXISTS but hasn't streamed in yet (background hydration) must
+ * not mount the editor. The editor would read it as `''`, take it for a brand-new
+ * empty note and focus it — and the first keystroke then overwrote the real file.
+ * `undefined` means "not loaded"; `''` means "loaded and empty". The store's
+ * openNote/ensureLoaded fills it in, which re-renders this into the real editor.
+ */
+export function BlockEditor(props: BlockEditorProps): React.JSX.Element {
+  const { path } = props
+  const notLoaded = useStore(
+    (s) => s.texts[path] === undefined && s.fileSet.has(path)
+  )
+  if (notLoaded) return <div className="outliner ol-loading" aria-busy="true" />
+  return <BlockEditorInner {...props} />
+}
+
+function BlockEditorInner({ path, toolbar = 'always', autoFocus = false }: BlockEditorProps): React.JSX.Element {
   const [blocks, setBlocks] = useState<Block[]>(() => {
     const p = parseBlocks(useStore.getState().texts[path] ?? '')
     return p.blocks.length ? p.blocks : [makeBlock()]
   })
-  // Open in rendered mode (links active, hover works); only auto-edit a brand-new empty note.
-  const [editingId, setEditingId] = useState<number | null>(() =>
-    blocks.length === 1 && blocks[0].type === 'paragraph' && blocks[0].text === '' ? blocks[0].id : null
-  )
+  // Open in rendered mode (links active, hover works); only auto-edit a brand-new empty note
+  // (unless NoteTitle owns the initial focus for an Untitled note).
+  const [editingId, setEditingId] = useState<number | null>(() => {
+    if (useStore.getState().focusTitleFor === path) return null
+    if (autoFocus) return blocks[0]?.id ?? null
+    return blocks.length === 1 && blocks[0].type === 'paragraph' && blocks[0].text === '' ? blocks[0].id : null
+  })
   const [zoomId, setZoomId] = useState<number | null>(null)
   const [ac, setAc] = useState<AcState | null>(null)
   /** Open query builder: which block it will write into, and its current query. */
   const [qb, setQb] = useState<{ id: number; initial: string } | null>(null)
   // Block-level multi-selection (whole bullets, not text within one).
   const [selIds, setSelIds] = useState<Set<number>>(() => new Set())
-  const pendingCaret = useRef<PendingCaret | null>(null)
+  const pendingCaret = useRef<PendingCaret | null>(
+    autoFocus && useStore.getState().focusTitleFor !== path && blocks[0]
+      ? { id: blocks[0].id, pos: 'end' }
+      : null
+  )
+  const codePreRef = useRef<HTMLPreElement | null>(null)
+  const bodyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingBodyBlocksRef = useRef<Block[] | null>(null)
   // Set by ⌘⇧V (paste-as-is): the next paste skips markdown→block parsing and inserts
   // the clipboard text verbatim into the current field.
   const plainPasteRef = useRef(false)
   const taRefs = useRef<Map<number, HTMLTextAreaElement>>(new Map())
-  const dragRef = useRef<{ anchor: number } | null>(null)
+  const dragRef = useRef<{
+    anchor: number
+    startX: number
+    startY: number
+    moved: boolean
+    fromTextarea: boolean
+    exitedTextarea: boolean
+    root: HTMLElement | null
+    interactive: boolean
+  } | null>(null)
+  const justMountedClickRef = useRef<{ id: number; time: number; x: number; y: number } | null>(null)
+  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number } | null>(null)
   const anchorRef = useRef<number | null>(null)
   const outlinerRef = useRef<HTMLDivElement>(null)
   const undoStack = useRef<Snapshot[]>([])
@@ -300,6 +380,10 @@ export function BlockEditor({
   // Always-current blocks, for async callbacks (smart-title fetch) that outlive a render.
   const blocksRef = useRef(blocks)
   blocksRef.current = blocks
+  const selIdsRef = useRef(selIds)
+  selIdsRef.current = selIds
+  const editingIdRef = useRef(editingId)
+  editingIdRef.current = editingId
   const zoomIdRef = useRef<number | null>(null)
   zoomIdRef.current = zoomId
   // Latest commit, for subscriptions created once per note (noteBus, drag-reorder) —
@@ -324,10 +408,10 @@ export function BlockEditor({
   const parsed = useStore((s) => s.parsed)
   const parsedChanges = useStore((s) => s.parsedChanges)
   const index = useStore((s) => s.index)
+  const fileResolver = useStore((s) => s.fileResolver)
+  void fileResolver // subscribe so link resolution refreshes when files change
   const ensureEntity = useStore((s) => s.ensureEntity)
-  const allPaths = useMemo(() => files.map((f) => f.path), [files])
-  // Real filenames first (immediate as you type), then frontmatter aliases via the index.
-  const resolveLink = (raw: string): string | null => resolveTarget(raw, allPaths) ?? index.resolvePath(raw)
+  const resolveLink = useStore((s) => s.resolveLink)
   const isResolved = (raw: string): boolean => resolveLink(raw) !== null
 
   // Supertags: a `#tag` whose name matches a note under `Tags/` is a typed supertag.
@@ -421,7 +505,7 @@ export function BlockEditor({
     if (sel?.kind === 'blocks') {
       setEditingId(null)
       setSelIds(new Set(sel.ids))
-      outlinerRef.current?.focus()
+      outlinerRef.current?.focus({ preventScroll: true })
     } else if (sel?.kind === 'caret') {
       setSelIds(new Set())
       setEditingId(sel.id)
@@ -431,25 +515,58 @@ export function BlockEditor({
     }
   }
 
+  // Flush any debounced block serialization to the store immediately (on pause,
+  // structural edit, unmount, or window-close via flushbus).
+  const flushBodyNow = useCallback((): void => {
+    if (bodyTimerRef.current) {
+      clearTimeout(bodyTimerRef.current)
+      bodyTimerRef.current = null
+    }
+    const pendingBlocks = pendingBodyBlocksRef.current
+    if (!pendingBlocks) return
+    pendingBodyBlocksRef.current = null
+    const body = serializeBlocks(pendingBlocks, '')
+    lastBodyRef.current = body
+    useStore.getState().setNoteBody(path, body)
+  }, [path])
+
+  useEffect(() => registerFlusher(flushBodyNow), [flushBodyNow])
+  useEffect(() => () => flushBodyNow(), [flushBodyNow])
+
   // Every structural change snapshots the prior blocks for undo. Consecutive
-  // edits sharing a `coalesceKey` (e.g. typing in one block) fold into one step.
+  // edits sharing a `coalesceKey` (e.g. typing in one block) fold into one step,
+  // and debounce full-document `serializeBlocks` + `setNoteBody` by 120ms so fast
+  // typing never walks every block or fans out store notifications per keystroke.
   const commit = (next: Block[], coalesceKey?: string): void => {
     const coalesce = coalesceKey != null && lastCoalesceKey.current === coalesceKey
     if (!coalesce) {
-      undoStack.current.push({ blocks, sel: captureSel() })
+      undoStack.current.push({ blocks: blocksRef.current, sel: captureSel() })
       if (undoStack.current.length > 300) undoStack.current.shift()
       redoStack.current = []
     }
     lastCoalesceKey.current = coalesceKey ?? null
-    const body = serializeBlocks(next, '')
-    lastBodyRef.current = body
     lastRawBodyRef.current = null // a local edit invalidates the consumed-disk marker
+    blocksRef.current = next
     setBlocks(next)
-    useStore.getState().setNoteBody(path, body)
+    if (coalesceKey != null) {
+      pendingBodyBlocksRef.current = next
+      if (bodyTimerRef.current) clearTimeout(bodyTimerRef.current)
+      bodyTimerRef.current = setTimeout(flushBodyNow, 120)
+    } else {
+      if (bodyTimerRef.current) {
+        clearTimeout(bodyTimerRef.current)
+        bodyTimerRef.current = null
+      }
+      pendingBodyBlocksRef.current = null
+      const body = serializeBlocks(next, '')
+      lastBodyRef.current = body
+      useStore.getState().setNoteBody(path, body)
+    }
   }
   commitRef.current = commit
 
   const restore = (snap: Snapshot, from: 'undo' | 'redo'): void => {
+    flushBodyNow()
     const current: Snapshot = { blocks, sel: captureSel() }
     if (from === 'undo') redoStack.current.push(current)
     else undoStack.current.push(current)
@@ -457,6 +574,7 @@ export function BlockEditor({
     const body = serializeBlocks(snap.blocks, '')
     lastBodyRef.current = body
     lastRawBodyRef.current = null // a local edit invalidates the consumed-disk marker
+    blocksRef.current = snap.blocks
     setBlocks(snap.blocks)
     useStore.getState().setNoteBody(path, body)
     applySel(snap.sel)
@@ -471,6 +589,10 @@ export function BlockEditor({
   }
 
   const autoGrow = (ta: HTMLTextAreaElement): void => {
+    // `field-sizing: content` (styles/editor.css) sizes the field natively. The
+    // manual path forced two synchronous layouts per keystroke, and its brief
+    // `height: auto` made long notes jump; it remains only as a fallback.
+    if (FIELD_SIZING) return
     ta.style.height = 'auto'
     ta.style.height = ta.scrollHeight + 'px'
   }
@@ -492,17 +614,24 @@ export function BlockEditor({
     pendingCaret.current = null
   })
 
-  // Live insert from the PDF pane (highlights) into this note. Goes through
-  // `commit` (via the ref, so it isn't stale) so the insert is a real undo step.
-  useEffect(
-    () =>
-      noteBus.subscribe(path, (md) => {
-        const add = parseBlocks(md).blocks
-        if (!add.length) return
-        commitRef.current([...cloneBlocks(blocksRef.current), ...add])
-      }),
-    [path]
-  )
+  // Live insert from the PDF pane (highlights) into this note, plus NoteTitle Enter → Block 0 focus.
+  useEffect(() => {
+    const unsubInsert = noteBus.subscribe(path, (md) => {
+      const add = parseBlocks(md).blocks
+      if (!add.length) return
+      commitRef.current([...cloneBlocks(blocksRef.current), ...add])
+    })
+    const unsubFocus = noteBus.subscribeFocus(path, () => {
+      const first = blocksRef.current[0]
+      if (!first) return
+      pendingCaret.current = { id: first.id, pos: 'start' }
+      setEditingId(first.id)
+    })
+    return () => {
+      unsubInsert()
+      unsubFocus()
+    }
+  }, [path])
 
   // Re-sync when the note's text changes underneath us (file watcher, or an
   // anchor minted by `((`/`@` in another pane) — but never while actively editing.
@@ -518,15 +647,17 @@ export function BlockEditor({
     const body = parseFrontmatter(externalText).body
     if (lastBodyRef.current !== null && body.trim() === lastBodyRef.current.trim()) return
     if (body === lastRawBodyRef.current) return // already consumed this exact disk text
-    // Only an UNSAVED buffer blocks the re-sync. Merely having a block focused
-    // must not: a sync change landing then would be silently overwritten by the
-    // next keystroke's serialize — with no conflict detected, because the store
-    // already read (and thereby acknowledged) the new disk content.
-    if (editingId !== null && useStore.getState().hasPendingEdit(path)) return
+    // Only an UNSAVED buffer blocks the re-sync (including when `editingId` is null,
+    // e.g. right after ticking checkboxes). Merely having a block focused must not:
+    // a sync change landing then would be silently overwritten by the next keystroke.
+    if (pendingBodyBlocksRef.current !== null || useStore.getState().hasPendingEdit(path)) {
+      return
+    }
     lastRawBodyRef.current = body
     const parsed = parseBlocks(externalText)
     const nb = parsed.blocks.length ? parsed.blocks : [makeBlock()]
     lastBodyRef.current = serializeBlocks(nb, '')
+    blocksRef.current = nb
     setBlocks(nb)
     setEditingId(null) // the re-parse minted new ids; the old focus target is gone
     setSelIds(new Set())
@@ -535,7 +666,7 @@ export function BlockEditor({
     undoStack.current = []
     redoStack.current = []
     lastCoalesceKey.current = null
-  }, [externalText, editingId, path])
+  }, [externalText, path])
 
   // ---- multi-selection (whole blocks) ----
   // Visible block ids spanning two endpoints, inclusive, in document order.
@@ -553,12 +684,14 @@ export function BlockEditor({
   // Block indices covered by the selection, each expanded to include its
   // collapsed descendants, sorted ascending.
   const selectedIndices = (): number[] => {
+    const cur = blocksRef.current
+    const ids = selIdsRef.current
     const idxs = new Set<number>()
-    for (const id of selIds) {
-      const i = indexOfBlock(blocks, id)
+    for (const id of ids) {
+      const i = indexOfBlock(cur, id)
       if (i < 0) continue
       idxs.add(i)
-      const [s, e] = childrenRange(blocks, i)
+      const [s, e] = childrenRange(cur, i)
       for (let k = s; k < e; k++) idxs.add(k)
     }
     return [...idxs].sort((a, b) => a - b)
@@ -568,7 +701,7 @@ export function BlockEditor({
     const idxs = selectedIndices()
     if (!idxs.length) return
     const drop = new Set(idxs)
-    const next = blocks.filter((_, i) => !drop.has(i))
+    const next = blocksRef.current.filter((_, i) => !drop.has(i))
     setSelIds(new Set())
     setEditingId(null)
     commit(next.length ? next : [makeBlock()])
@@ -602,17 +735,42 @@ export function BlockEditor({
     if (changed) commit(next)
   }
 
-  const copySelected = (cut: boolean): void => {
+  const copySelected = (cut: boolean, dt?: DataTransfer | null): void => {
     const idxs = selectedIndices()
     if (!idxs.length) return
-    const sel = idxs.map((i) => blocks[i])
-    const md = serializeBlocks(sel, '').replace(/\n+$/, '')
-    // Structured copy alongside the text. A CUT carries its anchors (the block is
-    // moving); a plain COPY strips them — pasting would duplicate the anchor id.
-    blockClip.set(cut ? sel : sel.map((b) => ({ ...b, anchor: undefined })), md)
-    void navigator.clipboard?.writeText(md)
+    const cur = blocksRef.current
+    const sel = idxs.map((i) => cur[i])
+    // A CUT carries its anchors (the block is moving); a plain COPY strips them.
+    const { plain, html, rawMd, clipBlocks } = blocksToClipboard(sel, cut)
+    blockClip.set(clipBlocks, plain)
+    if (dt) {
+      dt.setData('text/plain', plain)
+      if (html) dt.setData('text/html', html)
+      dt.setData('application/x-verso-md', rawMd)
+    } else {
+      void copyRichClipboard(plain, html)
+    }
     if (cut) deleteSelected()
   }
+
+  // Mirror keyboard/⇧-click block selection (`selIds`) onto a real DOM Range inside
+  // `.outliner` so Chromium/macOS always see a non-empty selection (`canCopy = true`).
+  useEffect(() => {
+    if (!selIds.size) return
+    const host = outlinerRef.current
+    if (!host) return
+    const rowEls = [...host.querySelectorAll<HTMLElement>('[data-block-id]')].filter((el) =>
+      selIds.has(Number(el.dataset.blockId))
+    )
+    if (!rowEls.length) return
+    const sel = window.getSelection()
+    if (!sel) return
+    const r = document.createRange()
+    r.setStartBefore(rowEls[0])
+    r.setEndAfter(rowEls[rowEls.length - 1])
+    sel.removeAllRanges()
+    sel.addRange(r)
+  }, [selIds])
 
   // Paste whole blocks copied/cut from any note.
   const pasteBlocks = (afterId: number, src: Block[]): void => {
@@ -631,16 +789,23 @@ export function BlockEditor({
         collapsed: false
       })
     )
-    const next = cloneBlocks(blocks)
+    const next = cloneBlocks(blocksRef.current)
     const idx = afterId >= 0 ? indexOfBlock(next, afterId) : next.length - 1
-    if (idx >= 0 && next[idx]?.type === 'paragraph' && next[idx].text === '') {
-      next.splice(idx, 1, ...fresh) // replace an empty target paragraph
+    const target = idx >= 0 ? next[idx] : undefined
+    if (target && target.text === '' && target.type !== 'code' && target.type !== 'table') {
+      // Pasting into an empty bullet/task/paragraph replaces that empty placeholder
+      // (preserving the empty list item's indent offset when pasting top-level list items).
+      if (isList(target) && target.level > 0) {
+        for (const fb of fresh) if (isList(fb)) fb.level += target.level
+      }
+      next.splice(idx, 1, ...fresh)
     } else {
       next.splice(idx + 1, 0, ...fresh)
     }
-    setEditingId(null)
+    const last = fresh[fresh.length - 1]
     setSelIds(new Set())
-    pendingCaret.current = null
+    setEditingId(last.id)
+    pendingCaret.current = { id: last.id, pos: 'end' }
     commit(next)
   }
 
@@ -656,15 +821,24 @@ export function BlockEditor({
   // Paste plain markdown text into the field `b`, parsing it into blocks so that
   // pasted lists/headings become real list/heading blocks (a single textarea can't
   // hold multiple blocks). Returns false when there's nothing to split — single-line
-  // pastes fall through to the native insert (and onChange's shortcut detection).
+  // plain prose pastes fall through to the native insert (and detectShortcut).
   const pasteText = (b: Block, ta: HTMLTextAreaElement, text: string): boolean => {
+    // Inside a code block or a table, newlines are content: insert verbatim.
+    if (b.type === 'code' || b.type === 'table') return false
     const parsed = parseBlocks(text).blocks
-    // One-block paste with no newline: let the textarea insert it natively; a leading
-    // `1. ` / `- ` / `# ` is then picked up by detectShortcut in onChange.
-    if (parsed.length <= 1 && !text.includes('\n')) return false
     if (!parsed.length) return false
+    const singleStructured = parsed.length === 1 && !text.includes('\n') && parsed[0].type !== 'paragraph'
+    if (parsed.length <= 1 && !text.includes('\n') && !singleStructured) return false
     const before = ta.value.slice(0, ta.selectionStart)
     const after = ta.value.slice(ta.selectionEnd)
+    // Single structured line (e.g. `- **Cardio:** 100 jumping jacks`) pasted into
+    // non-empty text: insert just its inline content at the caret instead of `- - …`.
+    if (singleStructured && (before !== '' || after !== '')) {
+      const inline = parsed[0].text
+      pendingCaret.current = { id: b.id, pos: before.length + inline.length }
+      replaceText(b.id, before + inline + after)
+      return true
+    }
     const fresh = parsed.map((p) =>
       makeBlock({
         type: p.type,
@@ -678,12 +852,31 @@ export function BlockEditor({
         anchor: p.anchor
       })
     )
+    // When pasting into a non-empty block (or when the first pasted block is plain
+    // prose landing inside a list/quote/heading), keep `b`'s structural type on the
+    // first block; when `b` is completely empty and `fresh[0]` has its own structural
+    // type (e.g. a bullet pasted onto an empty paragraph), let `fresh[0]` win.
+    const adopt = fresh[0].type === 'paragraph' && b.type !== 'paragraph'
+    if (adopt) {
+      Object.assign(fresh[0], {
+        type: b.type,
+        level: b.level,
+        checked: b.checked,
+        ordered: b.ordered,
+        ordinal: b.ordinal
+      })
+    }
+    if (isList(b)) {
+      for (let k = adopt ? 1 : 0; k < fresh.length; k++) {
+        if (isList(fresh[k])) fresh[k].level += b.level
+      }
+    }
     // Keep any text typed before/after the caret around the pasted blocks.
     fresh[0].text = before + fresh[0].text
     const last = fresh[fresh.length - 1]
     const caretPos = last.text.length
     last.text += after
-    const next = cloneBlocks(blocks)
+    const next = cloneBlocks(blocksRef.current)
     const idx = indexOfBlock(next, b.id)
     if (idx < 0) return false
     next.splice(idx, 1, ...fresh)
@@ -705,11 +898,14 @@ export function BlockEditor({
     return vis
   }
 
-  const selectAll = (): void => {
+  const focusBlockSelection = (nextSel: Set<number>): void => {
     setEditingId(null)
-    window.getSelection()?.removeAllRanges()
-    setSelIds(new Set(visibleInView().map((v) => v.block.id)))
-    outlinerRef.current?.focus()
+    setSelIds(nextSel)
+    outlinerRef.current?.focus({ preventScroll: true })
+  }
+
+  const selectAll = (): void => {
+    focusBlockSelection(new Set(visibleInView().map((v) => v.block.id)))
   }
 
   // ⌥⌘↑ / ⌥⌘↓ — collapse/expand every foldable block in the current view, as ONE
@@ -803,37 +999,65 @@ export function BlockEditor({
     const vi = vis.findIndex((v) => v.block.id === id)
     const neighbor = vis[vi + dir]
     anchorRef.current = id
-    setEditingId(null)
-    window.getSelection()?.removeAllRanges()
-    setSelIds(visibleIdsBetween(id, neighbor ? neighbor.block.id : id))
-    outlinerRef.current?.focus()
+    focusBlockSelection(visibleIdsBetween(id, neighbor ? neighbor.block.id : id))
+  }
+
+  const onRowGutterMouseDown = (b: Block, e: React.MouseEvent): void => {
+    if (e.button !== 0) return
+    if ((e.target as HTMLElement).closest('.ol-rendered, input, textarea, button, select, a')) return
+    if (e.shiftKey) {
+      e.preventDefault()
+      const anchor = anchorRef.current ?? b.id
+      anchorRef.current = anchor
+      focusBlockSelection(visibleIdsBetween(anchor, b.id))
+      return
+    }
+    anchorRef.current = b.id
+    dragRef.current = {
+      anchor: b.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      fromTextarea: false,
+      exitedTextarea: false,
+      root: null,
+      interactive: false
+    }
+    if (selIds.size) setSelIds(new Set())
+    if (editingId !== null && editingId !== b.id) setEditingId(null)
   }
 
   const onRowMouseDown = (b: Block, e: React.MouseEvent): void => {
     if (e.button !== 0) return // right/middle-click must not flip the row into edit mode
+    e.stopPropagation()
     if (e.shiftKey) {
       // Extend a block selection from the anchor to the clicked row.
       e.preventDefault()
       const anchor = anchorRef.current ?? b.id
       anchorRef.current = anchor
-      setEditingId(null)
-      window.getSelection()?.removeAllRanges()
-      setSelIds(visibleIdsBetween(anchor, b.id))
-      outlinerRef.current?.focus()
+      focusBlockSelection(visibleIdsBetween(anchor, b.id))
       return
     }
+    // Obsidian-style selection: keep `.ol-rendered` in the DOM during mouse drags so
+    // native browser text selection works seamlessly within a line OR across any
+    // number of paragraphs and bullet points; only a plain click enters `<textarea>`.
+    const root = e.currentTarget as HTMLElement
+    const interactive = !!(e.target as HTMLElement).closest(
+      '.cm-wikilink, .cm-entity, .md-link, .cm-tag.clickable, button, a, input, select, textarea, .queryview, .base-embed, .note-embed'
+    )
     anchorRef.current = b.id
-    dragRef.current = { anchor: b.id }
+    dragRef.current = {
+      anchor: b.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      fromTextarea: false,
+      exitedTextarea: false,
+      root,
+      interactive
+    }
     if (selIds.size) setSelIds(new Set())
-    setEditingId(b.id)
-    // Land the caret where the click fell; clicking the empty area past the text → end.
-    const off = caretOffsetAt(e.currentTarget as HTMLElement, e.clientX, e.clientY)
-    pendingCaret.current = { id: b.id, pos: off === null ? 'end' : Math.min(off, b.text.length) }
-    // We place the caret ourselves — suppress the browser's default mousedown
-    // focusing, which would otherwise fire AFTER React focuses the freshly
-    // mounted textarea and hand focus to the outliner container instead (the
-    // first click then eats keystrokes until a second click).
-    e.preventDefault()
+    if (editingId !== null && editingId !== b.id) setEditingId(null)
   }
 
   // Clicking the empty space below the last block puts the caret at the end — reusing a
@@ -854,6 +1078,7 @@ export function BlockEditor({
   }
 
   const onContainerKeyDown = (e: React.KeyboardEvent): void => {
+    if (isComposing(e)) return
     const mod = e.metaKey || e.ctrlKey
     if (mod && e.key === ';') return e.preventDefault(), insertTimestamp()
     if (mod && (e.key === 'f' || e.key === 'F')) return e.preventDefault(), openFind()
@@ -880,7 +1105,13 @@ export function BlockEditor({
     }
   }
 
-  // Drag across rows → select whole blocks (once the pointer leaves the anchor).
+  // Obsidian-style mouse selection + document-level copy/cut/paste:
+  // - Dragging across rendered blocks keeps native browser `window.getSelection()`
+  //   intact across any number of paragraphs, headings, and bullets (so macOS ⌘C /
+  //   Edit → Copy / right-click Copy are always natively enabled by Chromium).
+  // - If a drag starts inside an active `<textarea>` and crosses into another block,
+  //   we exit edit mode and extend native DOM selection from the start point.
+  // - Plain click without dragging enters `<textarea>` at the clicked character offset.
   useEffect(() => {
     const onMove = (e: MouseEvent): void => {
       const drag = dragRef.current
@@ -889,22 +1120,53 @@ export function BlockEditor({
         dragRef.current = null
         return
       }
-      const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null
-      const row = el?.closest('[data-block-id]') as HTMLElement | null
-      if (!row) return
-      const overId = Number(row.dataset.blockId)
-      if (overId === drag.anchor) {
-        // Still within the anchor block: let native text selection happen.
-        setSelIds((prev) => (prev.size ? new Set() : prev))
+      if (!drag.moved && Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) >= 4) {
+        drag.moved = true
+      }
+      if (!drag.moved) return
+      if (drag.fromTextarea) {
+        const hit = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest(
+          '[data-block-id]'
+        ) as HTMLElement | null
+        const overId = hit ? Number(hit.dataset.blockId) : drag.anchor
+        if (!drag.exitedTextarea && overId !== drag.anchor) {
+          drag.exitedTextarea = true
+          setEditingId(null)
+        }
+        if (drag.exitedTextarea) {
+          const doc = document as Document & {
+            caretRangeFromPoint?: (x: number, y: number) => Range | null
+          }
+          if (doc.caretRangeFromPoint) {
+            const r1 = doc.caretRangeFromPoint(drag.startX, drag.startY)
+            const r2 = doc.caretRangeFromPoint(e.clientX, e.clientY)
+            const sel = window.getSelection()
+            if (sel && r1 && r2) {
+              sel.setBaseAndExtent(r1.startContainer, r1.startOffset, r2.startContainer, r2.startOffset)
+            }
+          }
+        }
+      }
+    }
+    const onUp = (e: MouseEvent): void => {
+      const drag = dragRef.current
+      dragRef.current = null
+      if (!drag || drag.fromTextarea) return
+      const domSel = window.getSelection()
+      if (domSel && !domSel.isCollapsed) {
+        // Keep the user's native single- or multi-block highlight intact for ⌘C / right-click Copy.
         return
       }
-      window.getSelection()?.removeAllRanges()
-      setEditingId(null)
-      setSelIds(visibleIdsBetween(drag.anchor, overId))
-      outlinerRef.current?.focus()
-    }
-    const onUp = (): void => {
-      dragRef.current = null
+      if (!drag.moved && !drag.interactive && drag.root && drag.root.isConnected) {
+        const cur = blocksRef.current
+        const blk = cur[indexOfBlock(cur, drag.anchor)]
+        if (!blk) return
+        const { text: renderedTxt, offset: off } = renderedTextAndOffset(drag.root, e.clientX, e.clientY)
+        const rawOff = off === null ? null : (renderedToRawOffset(blk.text, renderedTxt, off) ?? off)
+        pendingCaret.current = { id: blk.id, pos: rawOff === null ? 'end' : Math.min(rawOff, blk.text.length) }
+        justMountedClickRef.current = { id: blk.id, time: Date.now(), x: e.clientX, y: e.clientY }
+        setEditingId(blk.id)
+      }
     }
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
@@ -912,8 +1174,210 @@ export function BlockEditor({
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
     }
-    // visibleIdsBetween reads blocksRef, so the handlers never go stale.
   }, [])
+
+  // Document-level copy / cut / paste scoped to this outliner so ⌘C / ⌘X / ⌘V,
+  // macOS Edit → Copy/Cut/Paste, and right-click Copy always work even when
+  // `document.activeElement` is `document.body` after a rendered-prose mouse drag.
+  useEffect(() => {
+    const extractRangeClip = (
+      range: Range,
+      cut: boolean
+    ): {
+      plain: string
+      html: string
+      rawMd: string
+      clipBlocks: Block[] | null
+      cutNext: Block[] | null
+    } | null => {
+      const host = outlinerRef.current
+      if (!host || !range.intersectsNode(host)) return null
+      const cur = blocksRef.current
+      const rowEls = [...host.querySelectorAll<HTMLElement>('[data-block-id]')].filter((el) =>
+        range.intersectsNode(el)
+      )
+      if (!rowEls.length) return null
+
+      type Hit = {
+        block: Block
+        idx: number
+        full: boolean
+        rawStart: number
+        rawEnd: number
+        wholeOrBullet: boolean
+      }
+      const hits: Hit[] = []
+      for (let k = 0; k < rowEls.length; k++) {
+        const rowEl = rowEls[k]
+        const id = Number(rowEl.dataset.blockId)
+        const idx = indexOfBlock(cur, id)
+        if (idx < 0) continue
+        const b = cur[idx]
+        if (b.type === 'code' || b.type === 'table') {
+          if (rowEls.length === 1) return null // let native text selection inside a single code/table copy verbatim
+          hits.push({ block: b, idx, full: true, rawStart: 0, rawEnd: b.text.length, wholeOrBullet: true })
+          continue
+        }
+        const renderedEl = rowEl.querySelector<HTMLElement>('.ol-rendered')
+        if (!renderedEl) continue
+        const span = selectedRenderedSpan(renderedEl, range)
+        if (!span) continue
+        // Skip boundary rows where the selection merely touched offset 0 / end with 0 chars
+        if (rowEls.length > 1 && span.start === span.end && span.text.length > 0) continue
+        const rawStart =
+          span.start <= 0 ? 0 : (renderedToRawOffset(b.text, span.text, span.start) ?? span.start)
+        const rawEnd =
+          span.end >= span.text.length
+            ? b.text.length
+            : (renderedToRawOffset(b.text, span.text, span.end) ?? span.end)
+        const full = rawStart <= 0 && rawEnd >= b.text.length
+        const wholeOrBullet = full || span.startedBefore
+        hits.push({
+          block: b,
+          idx,
+          full,
+          rawStart: Math.max(0, Math.min(rawStart, b.text.length)),
+          rawEnd: Math.max(0, Math.min(rawEnd, b.text.length)),
+          wholeOrBullet
+        })
+      }
+      if (!hits.length) return null
+
+      // Partial inline phrase within a single block (e.g. highlighting 3 words in a bullet).
+      if (hits.length === 1 && !hits[0].wholeOrBullet) {
+        const h = hits[0]
+        const rawSlice = h.block.text.slice(h.rawStart, h.rawEnd)
+        if (!rawSlice) return null
+        let cutNext: Block[] | null = null
+        if (cut) {
+          cutNext = cur.slice()
+          cutNext[h.idx] = {
+            ...h.block,
+            text: h.block.text.slice(0, h.rawStart) + h.block.text.slice(h.rawEnd)
+          }
+        }
+        return {
+          plain: markdownToCleanPlain(rawSlice),
+          html: inlineMarkdownToHtml(rawSlice),
+          rawMd: rawSlice,
+          clipBlocks: null,
+          cutNext
+        }
+      }
+
+      // One full bullet/block OR any multi-block span → structured blocks export.
+      const sliced = hits.map((h, i) => {
+        if (h.full || (i > 0 && i < hits.length - 1)) return { ...h.block }
+        if (i === 0 && hits.length > 1) return { ...h.block, text: h.block.text.slice(h.rawStart) }
+        if (i === hits.length - 1 && hits.length > 1) return { ...h.block, text: h.block.text.slice(0, h.rawEnd) }
+        return { ...h.block, text: h.block.text.slice(h.rawStart, h.rawEnd) }
+      })
+      const { plain, html, rawMd, clipBlocks } = blocksToClipboard(sliced, cut)
+      let cutNext: Block[] | null = null
+      if (cut) {
+        const drop = new Set<number>()
+        const next = cur.slice()
+        if (hits.length === 1) {
+          const h = hits[0]
+          if (h.full) drop.add(h.idx)
+          else next[h.idx] = { ...h.block, text: h.block.text.slice(0, h.rawStart) + h.block.text.slice(h.rawEnd) }
+        } else {
+          const first = hits[0]
+          const last = hits[hits.length - 1]
+          for (let k = 1; k < hits.length - 1; k++) drop.add(hits[k].idx)
+          if (first.rawStart === 0 && last.rawEnd >= last.block.text.length) {
+            drop.add(first.idx)
+            drop.add(last.idx)
+          } else {
+            next[first.idx] = {
+              ...first.block,
+              text: first.block.text.slice(0, first.rawStart) + last.block.text.slice(last.rawEnd)
+            }
+            drop.add(last.idx)
+          }
+        }
+        const filtered = next.filter((_, i) => !drop.has(i))
+        cutNext = filtered.length ? filtered : [makeBlock()]
+      }
+      return { plain, html, rawMd, clipBlocks, cutNext }
+    }
+
+    const handleCopyOrCut = (e: ClipboardEvent, cut: boolean): void => {
+      if (e.defaultPrevented) return
+      const host = outlinerRef.current
+      if (!host) return
+      const active = document.activeElement as HTMLElement | null
+      if (active?.closest('input, textarea, [contenteditable="true"]')) return
+
+      if (selIdsRef.current.size > 0 && (host.contains(active) || window.getSelection()?.containsNode(host, true))) {
+        e.preventDefault()
+        copySelected(cut, e.clipboardData)
+        return
+      }
+
+      const domSel = window.getSelection()
+      if (!domSel || domSel.isCollapsed || domSel.rangeCount === 0) return
+      const range = domSel.getRangeAt(0)
+      if (!host.contains(range.commonAncestorContainer) && !range.intersectsNode(host)) return
+      const extracted = extractRangeClip(range, cut)
+      if (!extracted) return
+      e.preventDefault()
+      if (extracted.clipBlocks) blockClip.set(extracted.clipBlocks, extracted.plain)
+      e.clipboardData?.setData('text/plain', extracted.plain)
+      if (extracted.html) e.clipboardData?.setData('text/html', extracted.html)
+      e.clipboardData?.setData('application/x-verso-md', extracted.rawMd)
+      if (cut && extracted.cutNext) {
+        domSel.removeAllRanges()
+        setSelIds(new Set())
+        setEditingId(null)
+        commitRef.current(extracted.cutNext)
+      }
+    }
+
+    const onDocCopy = (e: ClipboardEvent): void => handleCopyOrCut(e, false)
+    const onDocCut = (e: ClipboardEvent): void => handleCopyOrCut(e, true)
+    const onDocPaste = (e: ClipboardEvent): void => {
+      if (e.defaultPrevented || editingIdRef.current !== null) return
+      const host = outlinerRef.current
+      if (!host) return
+      const active = document.activeElement as HTMLElement | null
+      if (active?.closest('input, textarea, [contenteditable="true"]')) return
+      const insideThis = !!active && host.contains(active)
+      const isSoleMainEditor =
+        toolbar === 'always' &&
+        useStore.getState().activePath === path &&
+        !active?.closest('.outliner')
+      if (!insideThis && !isSoleMainEditor) return
+
+      const cur = blocksRef.current
+      const idxs = selectedIndices()
+      const afterId = idxs.length ? cur[idxs[idxs.length - 1]].id : (cur[cur.length - 1]?.id ?? -1)
+      if (tryPasteBlocks(e, afterId)) {
+        e.preventDefault()
+        return
+      }
+      const versoMd = e.clipboardData?.getData('application/x-verso-md') ?? ''
+      const rawText = versoMd || (e.clipboardData?.getData('text/plain') ?? '')
+      const html = versoMd ? '' : (e.clipboardData?.getData('text/html') ?? '')
+      const text = htmlToMarkdown(html, rawText) ?? rawText
+      const parsed = parseBlocks(text).blocks
+      if (parsed.length) {
+        e.preventDefault()
+        pasteBlocks(afterId, parsed)
+      }
+    }
+
+    document.addEventListener('copy', onDocCopy)
+    document.addEventListener('cut', onDocCut)
+    document.addEventListener('paste', onDocPaste)
+    return () => {
+      document.removeEventListener('copy', onDocCopy)
+      document.removeEventListener('cut', onDocCut)
+      document.removeEventListener('paste', onDocPaste)
+    }
+    // Uses refs for live blocks/selection; rebinds only if path/toolbar change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- handlers read live state via refs
+  }, [path, toolbar])
 
 
   // Smart link title: after a bare URL is pasted into an otherwise-empty block, fetch the
@@ -1010,9 +1474,13 @@ export function BlockEditor({
 
   // ---- ops (flat, immutable) ----
   const patchById = (id: number, patch: Partial<Block>, caret?: CaretPos, coalesceKey?: string): void => {
-    const next = cloneBlocks(blocks)
-    const idx = indexOfBlock(next, id)
+    // Always read `blocksRef.current` (not the render closure `blocks`): rapid events
+    // firing before React commits a re-render (e.g. fast checkbox clicks) would
+    // otherwise clone the previous render's array and revert the earlier toggle.
+    const cur = blocksRef.current
+    const idx = indexOfBlock(cur, id)
     if (idx < 0) return
+    const next = cur.slice()
     next[idx] = { ...next[idx], ...patch }
     if (caret !== undefined) pendingCaret.current = { id, pos: caret }
     commit(next, coalesceKey)
@@ -1120,6 +1588,11 @@ export function BlockEditor({
    *  exactly the same coordinates as the words they underline. Anything else
    *  falls through to the browser's own menu. */
   const onRowContextMenu = (b: Block, e: React.MouseEvent): void => {
+    if (selWithSubtrees.has(b.id)) {
+      e.preventDefault()
+      setBlockMenu({ x: e.clientX, y: e.clientY })
+      return
+    }
     if (b.type === 'code' || b.type === 'table') return
     if (!spellcheckOn || editingId !== b.id) return
     const hit = spellSpanAt(b.id, e.clientX, e.clientY)
@@ -1281,13 +1754,15 @@ export function BlockEditor({
   }
 
   const toggleCollapse = (id: number): void => {
-    const idx = indexOfBlock(blocks, id)
-    if (idx < 0 || !foldableAt(blocks, idx)) return
-    patchById(id, { collapsed: !blocks[idx].collapsed })
+    const cur = blocksRef.current
+    const idx = indexOfBlock(cur, id)
+    if (idx < 0 || !foldableAt(cur, idx)) return
+    patchById(id, { collapsed: !cur[idx].collapsed })
   }
 
   const toggleTask = (id: number): void => {
-    const b = blocks[indexOfBlock(blocks, id)]
+    const cur = blocksRef.current
+    const b = cur[indexOfBlock(cur, id)]
     if (b?.type === 'task') patchById(id, { checked: !b.checked })
   }
 
@@ -1431,8 +1906,11 @@ export function BlockEditor({
   }
   // Recomputed only when the popup or its inputs change; onKeyDown and the row popup
   // both read this instead of re-scanning all files on every render.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const acList = useMemo(() => (ac ? acItems(ac) : []), [ac, files, templates, parsed, index])
+  // Keyed on what the LIST depends on (block, query, kind) — not `ac` itself, whose
+  // `index` (the highlighted row) changes on every ArrowDown and re-ran the scan.
+  const acKey = ac ? `${ac.id}\0${ac.kind}\0${ac.query}` : ''
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- acKey stands in for ac
+  const acList = useMemo(() => (ac ? acItems(ac) : []), [acKey, files, templates, parsed, index])
 
   const applyItem = (id: number, item: AcSuggestion): void => {
     if (item.cmd) return runSlash(id, item.cmd)
@@ -1577,7 +2055,7 @@ export function BlockEditor({
     // Supertag auto-entity: typing `<name> #<supertag> ` turns <name> into a typed
     // entity — create/link its note, apply the tag, and leave a [[wikilink]] behind
     // (the tag's meaning now lives on the entity, not in this line).
-    if (b.type !== 'code') {
+    if (b.type !== 'code' && !(e.nativeEvent as InputEvent).isComposing) {
       const caret = e.target.selectionStart
       if (tryAutoEntity(b.id, value.slice(0, caret), value.slice(caret))) return
     }
@@ -1599,10 +2077,12 @@ export function BlockEditor({
     setAc(tg ? { id: b.id, query: tg[2] ?? '', index: 0, kind: 'tag' } : null)
   }
 
-  /** `<name> #<supertag> ` before the caret → rewrite to `[[name]] ` and create/link
-   *  the typed entity. Shared by typing (onChange) and the `#` autocomplete picker. */
+  /** `[[Name]] #<supertag> ` before the caret → leave `[[Name]] ` and create/link
+   *  the typed entity. The name must be an explicit link: matching any bare word
+   *  before a typed tag turned prose ("finished a great book #books ") into an
+   *  entity note called "book". Shared by typing (onChange) and the `#` picker. */
   const tryAutoEntity = (id: number, upto: string, tail: string): boolean => {
-    const m = upto.match(/(^|\s)(\[\[[^\]\n]+\]\]|[^\s#]+)[ \t]+#([\p{L}\d][\p{L}\d_/-]*)[ \t]$/u)
+    const m = upto.match(/(^|\s)(\[\[[^\]\n]+\]\])[ \t]+#([\p{L}\d][\p{L}\d_/-]*)[ \t]$/u)
     if (!m || !supertagIndex.has(normTag(m[3]))) return false
     const entityName = m[2].replace(/^\[\[|\]\]$/g, '').trim()
     if (!entityName) return false
@@ -1616,6 +2096,7 @@ export function BlockEditor({
   }
 
   const onKeyDown = (b: Block, e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (isComposing(e)) return // the IME owns Enter/arrows/Escape mid-composition
     const ta = e.currentTarget
     const pos = ta.selectionStart
     const val = ta.value
@@ -1672,14 +2153,11 @@ export function BlockEditor({
       const wholeBlock = val.length === 0 || (ta.selectionStart === 0 && ta.selectionEnd === val.length)
       if (wholeBlock) {
         e.preventDefault()
-        setEditingId(null)
-        window.getSelection()?.removeAllRanges()
         anchorRef.current = b.id
         const idx = indexOfBlock(blocks, b.id)
         const [s, en] = childrenRange(blocks, idx)
         const sub = new Set([b.id, ...blocks.slice(s, en).map((x) => x.id)])
-        setSelIds(new Set(visibleBlocks(blocks).filter((v) => sub.has(v.block.id)).map((v) => v.block.id)))
-        outlinerRef.current?.focus()
+        focusBlockSelection(new Set(visibleBlocks(blocks).filter((v) => sub.has(v.block.id)).map((v) => v.block.id)))
       }
       return // otherwise let the native textarea select-all (this block) run
     }
@@ -1688,10 +2166,7 @@ export function BlockEditor({
     if (e.key === 'Escape') {
       e.preventDefault()
       anchorRef.current = b.id
-      setEditingId(null)
-      window.getSelection()?.removeAllRanges()
-      setSelIds(new Set([b.id]))
-      outlinerRef.current?.focus()
+      focusBlockSelection(new Set([b.id]))
       return
     }
 
@@ -1800,10 +2275,17 @@ export function BlockEditor({
     }
   }
 
-  // Drag-resize on a rendered image: rewrite its `![alt|width](src)` markdown in place.
+  // Drag-resize on a rendered image: rewrite its `![alt|width](src)` or `![[file|width]]` in place.
   const resizeImage = (blockId: number, src: string, width: number): void => {
     const blk = blocksRef.current.find((b) => b.id === blockId)
     if (!blk) return
+    if (src.startsWith('wiki:')) {
+      const target = src.slice(5)
+      const re = new RegExp(`!\\[\\[${escapeRegExp(target)}(?:\\|[^\\]\\n]*)?\\]\\]`)
+      const next = blk.text.replace(re, `![[${target}|${width}]]`)
+      if (next !== blk.text) replaceText(blockId, next)
+      return
+    }
     const re = new RegExp(`!\\[([^\\]\\n]*)\\]\\(${escapeRegExp(src)}\\)`)
     const next = blk.text.replace(re, (_m, alt: string) => {
       const parts = String(alt).split('|')
@@ -1891,7 +2373,8 @@ export function BlockEditor({
       return <CodeBlock text={b.text} lang={b.lang} />
     }
     if (b.type === 'table') {
-      const { header, rows } = parseTable(b.text)
+      const { header, rows, align } = parseTable(b.text)
+      const ta = (i: number): React.CSSProperties | undefined => (align[i] ? { textAlign: align[i]! } : undefined)
       const w = tableWidths
       return (
         <table className={'bl-table' + (w ? ' bl-table-fixed' : '')}>
@@ -1905,7 +2388,9 @@ export function BlockEditor({
           <thead>
             <tr>
               {header.map((h, i) => (
-                <th key={i}>{inlineOf(h, b.id)}</th>
+                <th key={i} style={ta(i)}>
+                  {inlineOf(h, b.id)}
+                </th>
               ))}
             </tr>
           </thead>
@@ -1913,7 +2398,9 @@ export function BlockEditor({
             {rows.map((r, ri) => (
               <tr key={ri}>
                 {r.map((c, ci) => (
-                  <td key={ci}>{inlineOf(c, b.id)}</td>
+                  <td key={ci} style={ta(ci)}>
+                    {inlineOf(c, b.id)}
+                  </td>
                 ))}
               </tr>
             ))}
@@ -1951,6 +2438,7 @@ export function BlockEditor({
       className={mono ? 'ol-input bl-code-input code-live' : 'ol-input'}
       rows={1}
       value={b.text}
+      spellCheck={mono || spellcheckOn ? false : undefined}
       ref={(el) => {
         if (el) {
           taRefs.current.set(b.id, el)
@@ -1959,10 +2447,91 @@ export function BlockEditor({
       }}
       onChange={(e) => onChange(b, e)}
       onKeyDown={(e) => onKeyDown(b, e)}
-      onMouseDown={() => {
+      onScroll={
+        mono
+          ? (e) => {
+              if (codePreRef.current) codePreRef.current.scrollLeft = e.currentTarget.scrollLeft
+            }
+          : undefined
+      }
+      onMouseDown={(e) => {
+        // Double-click right after Click #1 mounted the textarea: select the word at caret.
+        const prev = justMountedClickRef.current
+        justMountedClickRef.current = null
+        if (
+          prev &&
+          prev.id === b.id &&
+          Date.now() - prev.time < 350 &&
+          Math.abs(e.clientX - prev.x) + Math.abs(e.clientY - prev.y) < 6
+        ) {
+          const el = e.currentTarget
+          const pos = el.selectionStart
+          const v = el.value
+          let lo = pos
+          let hi = pos
+          const isWord = (ch: string): boolean => /[\p{L}\p{N}_'-]/u.test(ch)
+          while (lo > 0 && isWord(v[lo - 1])) lo--
+          while (hi < v.length && isWord(v[hi])) hi++
+          if (hi > lo) {
+            e.preventDefault()
+            el.setSelectionRange(lo, hi)
+            return
+          }
+        }
         // Anchor a possible drag-out-to-multi-select from inside the field.
-        dragRef.current = { anchor: b.id }
+        dragRef.current = {
+          anchor: b.id,
+          startX: e.clientX,
+          startY: e.clientY,
+          moved: false,
+          fromTextarea: true,
+          exitedTextarea: false,
+          root: null,
+          interactive: false
+        }
         anchorRef.current = b.id
+      }}
+      onCopy={(e) => {
+        if (mono) return
+        const el = e.currentTarget
+        if (el.selectionStart === el.selectionEnd) return
+        const rawSlice = el.value.slice(el.selectionStart, el.selectionEnd)
+        // Selecting the entire text of a list item copies it as a real list item too.
+        if (isList(b) && el.selectionStart === 0 && el.selectionEnd === el.value.length) {
+          const { plain, html, rawMd, clipBlocks } = blocksToClipboard([b], false)
+          blockClip.set(clipBlocks, plain)
+          e.preventDefault()
+          e.clipboardData.setData('text/plain', plain)
+          if (html) e.clipboardData.setData('text/html', html)
+          e.clipboardData.setData('application/x-verso-md', rawMd)
+          return
+        }
+        e.preventDefault()
+        e.clipboardData.setData('text/plain', markdownToCleanPlain(rawSlice))
+        e.clipboardData.setData('text/html', inlineMarkdownToHtml(rawSlice))
+        e.clipboardData.setData('application/x-verso-md', rawSlice)
+      }}
+      onCut={(e) => {
+        if (mono) return
+        const el = e.currentTarget
+        if (el.selectionStart === el.selectionEnd) return
+        const start = el.selectionStart
+        const end = el.selectionEnd
+        const rawSlice = el.value.slice(start, end)
+        e.preventDefault()
+        if (isList(b) && start === 0 && end === el.value.length) {
+          const { plain, html, rawMd, clipBlocks } = blocksToClipboard([b], true)
+          blockClip.set(clipBlocks, plain)
+          e.clipboardData.setData('text/plain', plain)
+          if (html) e.clipboardData.setData('text/html', html)
+          e.clipboardData.setData('application/x-verso-md', rawMd)
+        } else {
+          e.clipboardData.setData('text/plain', markdownToCleanPlain(rawSlice))
+          e.clipboardData.setData('text/html', inlineMarkdownToHtml(rawSlice))
+          e.clipboardData.setData('application/x-verso-md', rawSlice)
+        }
+        pendingCaret.current = { id: b.id, pos: start }
+        replaceText(b.id, el.value.slice(0, start) + el.value.slice(end))
       }}
       onPaste={(e) => {
         const fs = e.clipboardData?.files
@@ -1976,12 +2545,32 @@ export function BlockEditor({
           plainPasteRef.current = false
           return
         }
-        if (tryPasteBlocks(e, b.id)) return e.preventDefault()
-        const text = e.clipboardData?.getData('text/plain') ?? ''
+        const el = e.currentTarget
+        // Empty field + structured block clipboard → replace the empty block cleanly.
+        if (b.type !== 'code' && b.type !== 'table' && el.value === '' && tryPasteBlocks(e, b.id)) {
+          e.preventDefault()
+          return
+        }
+        const versoMd = e.clipboardData?.getData('application/x-verso-md') ?? ''
+        const rawText = versoMd || (e.clipboardData?.getData('text/plain') ?? '')
+        const html = versoMd ? '' : (e.clipboardData?.getData('text/html') ?? '')
+        const richMd = b.type !== 'code' && b.type !== 'table' ? htmlToMarkdown(html, rawText) : null
+        const text = richMd ?? rawText
         // A bare (non-video) URL pasted on its own → fetch its title in the background.
-        const u = text.trim()
-        if (/^https?:\/\/\S+$/.test(u) && !parseVideoUrl(u)) smartTitlePaste(b.id, u)
-        if (b.type !== 'code' && b.type !== 'table' && pasteText(b, e.currentTarget, text)) e.preventDefault()
+        const u = rawText.trim()
+        if (!richMd && !versoMd && /^https?:\/\/\S+$/.test(u) && !parseVideoUrl(u)) smartTitlePaste(b.id, u)
+        if (b.type !== 'code' && b.type !== 'table' && pasteText(b, el, text)) {
+          e.preventDefault()
+          return
+        }
+        if (richMd || versoMd) {
+          e.preventDefault()
+          const ins = richMd ?? versoMd
+          const before = el.value.slice(0, el.selectionStart)
+          const after = el.value.slice(el.selectionEnd)
+          pendingCaret.current = { id: b.id, pos: before.length + ins.length }
+          replaceText(b.id, before + ins + after)
+        }
       }}
       onBlur={() => setTimeout(() => setAc(null), 120)}
     />
@@ -1991,7 +2580,7 @@ export function BlockEditor({
     if (mono) {
       return (
         <div className="code-edit-wrap">
-          <CodeHighlightLayer text={b.text} lang={b.lang} />
+          <CodeHighlightLayer text={b.text} lang={b.lang} preRef={codePreRef} />
           {ta}
         </div>
       )
@@ -2011,15 +2600,19 @@ export function BlockEditor({
 
   // Tables are keyed for width-persistence by their ordinal among table blocks (stable across
   // edits to non-table blocks), stored in the note's `_tableWidths` frontmatter.
-  const tableOrdinal = (index: number): number =>
-    blocks.slice(0, index).filter((x) => x.type === 'table').length
+  // One pass per `blocks` change rather than a slice+filter per table row per render.
+  const tableOrdinals = useMemo(() => {
+    const out = new Map<number, number>()
+    let n = 0
+    blocks.forEach((x, i) => x.type === 'table' && out.set(i, n++))
+    return out
+  }, [blocks])
+  const tableOrdinal = (index: number): number => tableOrdinals.get(index) ?? 0
+  // Ordered-list labels computed in one single-pass O(N) scan per `blocks` change.
+  const orderedLabels = useMemo(() => computeOrderedLabels(blocks), [blocks])
   // Parsed once per frontmatter CHANGE — body keystrokes leave the fm block string
   // identical, and a full YAML parse per table per render is real work.
-  const fmRaw = ((): string => {
-    if (!externalText.startsWith('---')) return ''
-    const end = externalText.indexOf('\n---', 3)
-    return end === -1 ? '' : externalText.slice(0, end + 4)
-  })()
+  const fmRaw = frontmatterRawFast(externalText)
   const tableWidthsMap = useMemo(
     () =>
       (parseFrontmatter(useStore.getState().texts[path] ?? '').data as {
@@ -2055,6 +2648,7 @@ export function BlockEditor({
   const rowApi = useRef<RowApi>({} as RowApi)
   rowApi.current = {
     onRowMouseDown,
+    onRowGutterMouseDown,
     onHandleMouseDown,
     toggleCollapse,
     toggleTask,
@@ -2175,11 +2769,15 @@ export function BlockEditor({
       onKeyDown={onContainerKeyDown}
       onPaste={(e) => {
         if (editingId !== null) return // the focused textarea handles its own paste
+        const cur = blocksRef.current
         const idxs = selectedIndices()
-        const afterId = idxs.length ? blocks[idxs[idxs.length - 1]].id : (blocks[blocks.length - 1]?.id ?? -1)
+        const afterId = idxs.length ? cur[idxs[idxs.length - 1]].id : (cur[cur.length - 1]?.id ?? -1)
         if (tryPasteBlocks(e, afterId)) return e.preventDefault()
-        // No field focused: parse the pasted markdown into real blocks.
-        const text = e.clipboardData?.getData('text/plain') ?? ''
+        // No field focused: parse the pasted HTML/markdown into real blocks.
+        const versoMd = e.clipboardData?.getData('application/x-verso-md') ?? ''
+        const rawText = versoMd || (e.clipboardData?.getData('text/plain') ?? '')
+        const html = versoMd ? '' : (e.clipboardData?.getData('text/html') ?? '')
+        const text = htmlToMarkdown(html, rawText) ?? rawText
         const parsed = parseBlocks(text).blocks
         if (parsed.length) {
           e.preventDefault()
@@ -2262,7 +2860,7 @@ export function BlockEditor({
           foldable={foldableAt(blocks, r.index)}
           selected={selWithSubtrees.has(r.block.id)}
           isEditing={editingId === r.block.id}
-          orderedLbl={r.block.type === 'bullet' && r.block.ordered ? orderedLabel(blocks, r.index) : null}
+          orderedLbl={orderedLabels.get(r.index) ?? null}
           tableWidths={r.block.type === 'table' ? tableWidthsFor(r.index) : undefined}
           acList={ac && ac.id === r.block.id ? acList : null}
           acIndex={ac && ac.id === r.block.id ? ac.index : 0}
@@ -2283,10 +2881,28 @@ export function BlockEditor({
       {entityPop && (
         <>
           <div className="entity-pop-backdrop" onMouseDown={() => setEntityPop(null)} />
-          <div className="entity-pop" style={{ left: entityPop.x, top: entityPop.y + 6 }}>
+          <div
+            className="entity-pop"
+            style={{
+              left: Math.max(8, Math.min(entityPop.x, window.innerWidth - 320)),
+              top: Math.max(8, Math.min(entityPop.y + 6, window.innerHeight - 360))
+            }}
+          >
             <EntityCard path={entityPop.path} onClose={() => setEntityPop(null)} />
           </div>
         </>
+      )}
+      {blockMenu && (
+        <ContextMenu
+          x={blockMenu.x}
+          y={blockMenu.y}
+          onClose={() => setBlockMenu(null)}
+          items={[
+            { label: 'Copy', onClick: () => copySelected(false) },
+            { label: 'Cut', onClick: () => copySelected(true) },
+            { label: 'Delete', danger: true, onClick: () => deleteSelected() }
+          ]}
+        />
       )}
       {spellMenu && (
         <ContextMenu
@@ -2314,7 +2930,10 @@ export function BlockEditor({
               <div className="entity-pop-backdrop" onMouseDown={() => setTagPick(null)} />
               <div
                 className="tagpick"
-                style={{ left: tagPick.x, top: tagPick.y + 4 }}
+                style={{
+                  left: Math.max(8, Math.min(tagPick.x, window.innerWidth - 260)),
+                  top: Math.max(8, Math.min(tagPick.y + 4, window.innerHeight - 280))
+                }}
                 onMouseDown={(e) => e.stopPropagation()}
               >
                 <div className="tagpick-head">

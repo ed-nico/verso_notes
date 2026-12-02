@@ -3,11 +3,12 @@ import { FILE_LINK_RE } from '@shared/media'
 import { frontmatterTags, parseFrontmatter } from './frontmatter'
 import { dailyDateOf } from './dates'
 import { basename, parseTarget, stripMd } from './links'
-import { codeRanges, escapeRegExp, inRanges } from './md'
+import { codeRanges, commentRanges, escapeRegExp, inRanges } from './md'
 import { contextBlockForLink } from './parse'
 import {
   matchBlock,
   matchNote,
+  notePrefilter,
   parseQuery,
   scanBlocks,
   shapeNoteResults,
@@ -336,33 +337,44 @@ export class VaultIndex {
       if (!host) return none
       universe = this.followFrom(host, spec.follow)
     }
+    const could = notePrefilter(spec)
     if (spec.scope === 'notes') {
+      const needsTasks =
+        spec.groups.some((g) => g.atoms.some((a) => a.kind === 'task')) ||
+        spec.sort?.key === 'status' ||
+        spec.groupBy === 'status' ||
+        !!spec.cols?.some((c) => c === 'todo' || c === 'done' || c === 'status')
       const rows: QueryNote[] = []
       for (const path of universe) {
         const note = this.notesByPath.get(path)
-        if (!note) continue
-        const row = this.noteRow(path, note)
+        if (!note || !could(note, this.texts[path] ?? '')) continue
+        const row = this.noteRow(path, note, needsTasks)
         if (matchNote(row, this.texts[path] ?? '', spec)) rows.push(row)
       }
       return shapeNoteResults(rows, spec)
     }
     const out: QueryBlock[] = []
     for (const path of universe) {
+      const note = this.notesByPath.get(path)
+      if (note && !could(note, this.texts[path] ?? '')) continue
       for (const b of this.blocksFor(path)) if (matchBlock(b, spec)) out.push(b)
     }
     return shapeResults(out, spec)
   }
 
   /** A note as a query row. Tag/date/task facts are derived the same way the
-   *  block scanner derives them, so both scopes answer `#tag` and `todo` alike. */
-  private noteRow(path: string, note: ParsedNote): QueryNote {
-    const blocks = this.blocksFor(path)
+   *  block scanner derives them, so both scopes answer `#tag` and `todo` alike.
+   *  `includeTasks` skips scanning blocks when neither filters nor columns ask for todo/done. */
+  private noteRow(path: string, note: ParsedNote, includeTasks = true): QueryNote {
     let todo = 0
     let done = 0
-    for (const b of blocks) {
-      if (!b.isTask) continue
-      if (b.checked) done++
-      else todo++
+    if (includeTasks) {
+      const blocks = this.blocksFor(path)
+      for (const b of blocks) {
+        if (!b.isTask) continue
+        if (b.checked) done++
+        else todo++
+      }
     }
     // Frontmatter tags count as the note's tags, not just inline ones — a note
     // whose only content is frontmatter must still answer #film.
@@ -388,6 +400,33 @@ export class VaultIndex {
 
   private rawBacklinks(path: string): RawBacklink[] {
     return this.backlinks.get(path) ?? []
+  }
+
+  /** Unique source note paths linking to `path`, optionally restricted to a frontmatter property name. */
+  incomingSources(path: string, prop?: string): string[] {
+    const want = prop?.trim().toLowerCase()
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const bl of this.rawBacklinks(path)) {
+      if (want && bl.ref.prop?.toLowerCase() !== want) continue
+      if (!seen.has(bl.sourcePath)) {
+        seen.add(bl.sourcePath)
+        out.push(bl.sourcePath)
+      }
+    }
+    return out
+  }
+
+  /** Cached open/done Markdown task counts inside `path` (for relational task rollups). */
+  taskCountsFor(path: string): { todo: number; done: number } {
+    let todo = 0
+    let done = 0
+    for (const b of this.blocksFor(path)) {
+      if (!b.isTask) continue
+      if (b.checked) done++
+      else todo++
+    }
+    return { todo, done }
   }
 
   backlinksFor(path: string): Backlink[] {
@@ -436,7 +475,7 @@ export class VaultIndex {
   // target, throw the memo away on every index generation". With the backlinks
   // panel open that meant a full-vault YAML-parse + regex pass every ~200ms of
   // typing. This version instead scans each SOURCE note once for ALL names at
-  // once (one combined alternation, as tend.ts already did), keyed by source —
+  // once (one combined alternation), keyed by source —
   // so a content edit re-scans exactly the note you typed in, and the target
   // view is regrouped in O(mentions) rather than O(vault text).
 
@@ -505,7 +544,8 @@ export class VaultIndex {
     if (!this.byFirstWord.size && !this.oddRe) return out
     const sourceName = this.nameByPath.get(sourcePath) ?? sourcePath
     const { body, bodyLine } = parseFrontmatter(this.texts[sourcePath] ?? '')
-    const skip = codeRanges(body)
+    const code = codeRanges(body)
+    const skip = [...code, ...commentRanges(body, code)]
     const lines = body.split('\n')
     let offset = 0
     for (let i = 0; i < lines.length; i++) {

@@ -71,6 +71,7 @@ export interface AcSuggestion {
  */
 export interface RowApi {
   onRowMouseDown: (b: Block, e: React.MouseEvent) => void
+  onRowGutterMouseDown: (b: Block, e: React.MouseEvent) => void
   /** Drag-reorder from the bullet/number/checkbox handle (click still zooms/toggles). */
   onHandleMouseDown: (b: Block, e: React.MouseEvent) => void
   toggleCollapse: (id: number) => void
@@ -119,7 +120,7 @@ function shallowBlockEq(a: Block, b: Block): boolean {
   const ka = Object.keys(a) as (keyof Block)[]
   const kb = Object.keys(b) as (keyof Block)[]
   if (ka.length !== kb.length) return false
-  for (const k of ka) if (a[k] !== b[k]) return false
+  for (const k of ka) if (!(k in b) || a[k] !== b[k]) return false
   return true
 }
 
@@ -187,12 +188,14 @@ export const BlockRow = React.memo(function BlockRow({
         }
         data-block-id={b.id}
         style={{ paddingLeft: depth * INDENT, ...guideStyle(depth, guides) }}
+        onMouseDown={(e) => h.onRowGutterMouseDown(b, e)}
         onContextMenu={(e) => h.onRowContextMenu(b, e)}
       >
         <span
           className={'ol-fold' + (b.collapsed ? ' is-collapsed' : '')}
           role={foldable ? 'button' : undefined}
           aria-label={foldable ? (b.collapsed ? 'Expand' : 'Collapse') : undefined}
+          onMouseDown={(e) => foldable && e.stopPropagation()}
           onClick={() => foldable && h.toggleCollapse(b.id)}
           style={{ visibility: foldable ? 'visible' : 'hidden' }}
         >
@@ -205,10 +208,7 @@ export const BlockRow = React.memo(function BlockRow({
             className="ol-checkbox"
             aria-label={b.text.trim().slice(0, 60) || 'task'}
             checked={!!b.checked}
-            onMouseDown={(e) => {
-              e.stopPropagation()
-              h.onHandleMouseDown(b, e)
-            }}
+            onMouseDown={(e) => e.stopPropagation()}
             onChange={() => h.toggleTask(b.id)}
           />
         ) : (
@@ -216,7 +216,10 @@ export const BlockRow = React.memo(function BlockRow({
           (b.ordered ? (
             <span
               className={'ol-number' + (b.collapsed && foldable ? ' has-hidden' : '')}
-              onMouseDown={(e) => h.onHandleMouseDown(b, e)}
+              onMouseDown={(e) => {
+                e.stopPropagation()
+                h.onHandleMouseDown(b, e)
+              }}
               onClick={() => h.zoomInto(b.id)}
               title="Zoom in · drag to move"
             >
@@ -227,7 +230,10 @@ export const BlockRow = React.memo(function BlockRow({
           ) : (
             <span
               className={'ol-bullet' + (b.collapsed && foldable ? ' has-hidden' : '')}
-              onMouseDown={(e) => h.onHandleMouseDown(b, e)}
+              onMouseDown={(e) => {
+                e.stopPropagation()
+                h.onHandleMouseDown(b, e)
+              }}
               onClick={() => h.zoomInto(b.id)}
               title="Zoom in · drag to move"
             />
@@ -244,7 +250,17 @@ export const BlockRow = React.memo(function BlockRow({
             </div>
           )}
           {acList && acList.length > 0 && (
-            <div className="ol-ac">
+            <div
+              className="ol-ac"
+              ref={(el) => {
+                if (!el) return
+                el.classList.remove('flip-up')
+                const rect = el.getBoundingClientRect()
+                if (rect.bottom > window.innerHeight - 12 && rect.top > rect.height + 24) {
+                  el.classList.add('flip-up')
+                }
+              }}
+            >
               {acList.map((it, i) => {
                 const sel = i === acIndex
                 const onPick = (e: React.MouseEvent): void => {

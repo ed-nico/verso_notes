@@ -13,10 +13,7 @@
      instead of re-rendering the tree (App.tsx writes it). */
   grid-template-columns: var(--sidebar-w, 260px) 1fr;
   height: 100%;
-}
-
-.app.full {
-  grid-template-columns: 1fr;
+  background: var(--bg-panel);
 }
 
 /* Zen: the document and nothing else. Collapsing the grid column (rather than
@@ -188,15 +185,18 @@ body.resizing-col {
 .vault-menu {
   position: absolute;
   z-index: 101;
-  top: calc(100% + 2px);
+  top: calc(100% + 4px);
   left: 0;
   min-width: 220px;
   max-width: 320px;
-  background: var(--bg-elevated);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 4px;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  animation: float-in 0.13s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .vault-backdrop {
   position: fixed;
@@ -219,12 +219,23 @@ body.resizing-col {
 }
 .vault-item-name {
   flex: 1;
+  background: none;
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
   padding: 7px 10px;
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .vault-add {
+  width: 100%;
+  background: none;
+  border: none;
+  font: inherit;
+  text-align: left;
   padding: 7px 10px;
   color: var(--text-dim);
 }
@@ -273,6 +284,9 @@ body.resizing-col {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2px;
+}
+.nav-item.nav-journal {
+  grid-column: 1 / -1;
 }
 .nav-item {
   display: flex;
@@ -421,7 +435,7 @@ body.resizing-col {
   /* A spine rather than a block: it marks the row without repainting it. */
   box-shadow: inset 2px 0 0 var(--accent);
 }
-.file-item .dir {
+.file-item.dir {
   color: var(--text-faint);
 }
 
@@ -463,26 +477,41 @@ body.resizing-col {
 }
 
 /* ---------- Context menu ---------- */
+@keyframes float-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .ctx-menu {
   position: fixed;
   z-index: 100;
-  min-width: 180px;
-  background: var(--bg-elevated);
+  min-width: 184px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 4px;
-  box-shadow: var(--shadow-md);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  animation: float-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ctx-item {
-  padding: 7px 10px;
-  border-radius: 5px;
+  padding: 6px 10px;
+  border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
   color: var(--text);
+  transition: background 0.08s ease;
 }
 .ctx-item:hover,
 .ctx-item.kbd-sel {
-  background: var(--bg-hover);
+  background: var(--fill-strong);
 }
 .ctx-item.danger {
   color: var(--danger);
@@ -491,18 +520,34 @@ body.resizing-col {
   background: rgba(224, 108, 117, 0.15);
 }
 
-/* ---------- Main pane ---------- */
+/* ---------- Main pane (Inset Floating Sheet) ---------- */
 .main {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  margin: 6px 6px 6px 0;
+  height: calc(100% - 12px);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--sheet-shadow);
+  transition: margin 0.16s ease, height 0.16s ease, border-radius 0.16s ease;
+}
+
+.app.sidebar-closed .main,
+.app.zen .main {
+  margin: 0;
   height: 100%;
+  border-radius: 0;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .main-body {
   flex: 1;
   display: flex;
   overflow: hidden;
+  min-height: 0;
 }
 
 /* ---------- Tab strip ---------- */
@@ -513,17 +558,45 @@ body.resizing-col {
   display: flex;
   align-items: center;
   /* No rule under the bar: it shares the page's colour, so the page simply
-     starts beneath it (as in the references this redesign followed). */
-  padding-left: 6px;
+     starts beneath it, and .scroll-area::before fades scrolled prose softly. */
+  padding: 0 8px 0 8px;
 }
 .scroll-area {
   flex: 1;
   overflow-y: auto;
   min-width: 0;
+  position: relative;
   /* Always reserve the scrollbar's width so the centered .doc doesn't shift left/right
      when a vertical scrollbar appears or disappears (only matters with classic, space-
      taking scrollbars — e.g. "Show scroll bars: Always" or a mouse attached). */
   scrollbar-gutter: stable;
+}
+
+@keyframes scroll-veil {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Zero-layout sticky veil that appears only once scrolled, so prose melts softly
+   under the header bar instead of hard-clipping against its bottom edge. */
+.scroll-area::before {
+  content: '';
+  display: block;
+  position: sticky;
+  top: 0;
+  height: 20px;
+  margin-bottom: -20px;
+  z-index: 12;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--bg) 12%, transparent);
+  opacity: 0;
+  animation: scroll-veil linear forwards;
+  animation-timeline: scroll(self);
+  animation-range: 0px 24px;
 }
 
 .doc > .outliner,

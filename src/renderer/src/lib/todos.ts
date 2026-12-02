@@ -24,7 +24,7 @@ export interface Todo {
   line: number
 }
 
-const TASK_RE = /^(\s*)- \[([ xX])\]\s+(.*)$/
+const TASK_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s+(.*))?$/
 const DUE_RE = /(?:@|📅\s?|due:)(\d{4}-\d{2}-\d{2})/
 /** A `[[YYYY-MM-DD]]` daily-note link inside a task = its due date (kept in the text). */
 const DATE_LINK_RE = /\[\[(\d{4}-\d{2}-\d{2})\]\]/
@@ -60,7 +60,7 @@ function extractTodos(path: string, text: string): Todo[] {
       continue
     }
     const checked = m[2].toLowerCase() === 'x'
-    let content = m[3]
+    let content = m[3] ?? ''
     const due = content.match(DUE_RE)
     const dateLink = content.match(DATE_LINK_RE)
     let date: string | null
@@ -108,6 +108,11 @@ const todoCache = new Map<string, { text: string; todos: Todo[] }>()
 /** Empty the cache — call when switching vaults so notes can't leak across. */
 export function clearTodoCache(): void {
   todoCache.clear()
+}
+
+/** Drop one note's cached todos on delete or rename. */
+export function dropFromTodoCache(path: string): void {
+  todoCache.delete(path)
 }
 
 export function aggregateTodos(notes: { path: string; text: string }[] | Record<string, string>): Todo[] {

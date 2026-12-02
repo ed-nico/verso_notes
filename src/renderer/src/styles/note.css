@@ -16,10 +16,11 @@
   font-family: inherit;
   /* The one big thing on the page: the title carries the size so headings in the
      body don't have to shout with colour. */
-  font-size: calc(var(--doc-font-size, 16px) * 1.75);
+  font-size: calc(var(--doc-font-size, 16px) * 1.78);
   font-weight: 700;
-  letter-spacing: -0.022em;
-  line-height: 1.2;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+  font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1;
   padding: 0;
   margin: 0 0 22px;
 }
@@ -58,31 +59,41 @@ del {
   color: var(--link);
   cursor: pointer;
   border-radius: 3px;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link) 30%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  transition: color 0.12s ease, text-decoration-color 0.12s ease, background-color 0.12s ease;
 }
 .cm-wikilink:hover {
-  text-decoration: underline;
+  text-decoration-color: var(--link);
+  background: color-mix(in srgb, var(--link) 9%, transparent);
 }
 .cm-wikilink.unresolved {
   color: var(--danger);
-  opacity: 0.8;
+  text-decoration-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  opacity: 0.82;
 }
 .cm-tag {
-  /* A small outlined pill: a tag is metadata sitting in a sentence, so it should
-     read as a label beside the words rather than as more coloured words. */
+  /* A soft tinted pill: metadata sitting in a sentence reads as a calm badge
+     beside the words rather than a harsh wireframe box. */
   display: inline-block;
-  color: var(--text-dim);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 0 0.42em;
-  font-size: 0.8em;
-  line-height: 1.55;
-  vertical-align: 0.08em;
+  color: var(--tag);
+  background: color-mix(in srgb, var(--tag) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tag) 20%, transparent);
+  border-radius: 999px;
+  padding: 0.04em 0.54em;
+  font-size: 0.79em;
+  font-weight: 500;
+  line-height: 1.5;
+  vertical-align: 0.06em;
   white-space: nowrap;
-  transition: color 0.12s, border-color 0.12s;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 .cm-tag:hover {
   color: var(--tag);
-  border-color: color-mix(in srgb, var(--tag) 55%, transparent);
+  background: color-mix(in srgb, var(--tag) 20%, transparent);
+  border-color: color-mix(in srgb, var(--tag) 42%, transparent);
 }
 /* Misspelled word in a rendered (non-focused) block — a red wavy underline, matching
    the native squiggle on the focused textarea. */
@@ -337,9 +348,6 @@ del {
   border-left: 2px solid var(--border);
   margin-left: 2px;
   line-height: 1.5;
-}
-.bl-ref {
-  color: var(--link);
 }
 .empty-note {
   color: var(--text-faint);

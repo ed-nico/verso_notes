@@ -2,17 +2,28 @@ import { create } from 'zustand'
 import type { CanvasMeta, FileEvent, NoteFile, ParsedNote, TemplateFile, Workspace } from '@shared/types'
 import { parseNote } from './lib/parse'
 import { VaultIndex } from './lib/vault'
-import { basename, dirname, makeResolver, pathForNewNote, resolveTarget, rewriteLinks } from './lib/links'
+import {
+  basename,
+  dirname,
+  makeResolver,
+  parseTarget,
+  pathForNewNote,
+  rewriteLinks,
+  type LinkResolver
+} from './lib/links'
+import { FILE_LINK_RE } from '@shared/media'
+import { invalidateAssetIndex, resolveAsset } from './lib/assetIndex'
 import { resetSpell, setVaultWords } from './lib/spell'
-import { getFrontmatter, parseFrontmatter, replaceFrontmatter } from './lib/frontmatter'
+import { frontmatterRawFast, getFrontmatter, parseFrontmatter, replaceFrontmatter } from './lib/frontmatter'
 import { applyTemplate } from './lib/templates'
 import { dailyPath, isValidISO, todayISO } from './lib/dates'
 import { pdfBus } from './lib/pdfbus'
+import { flushRegistered } from './lib/flushbus'
 import { normalizeBases, legacyLocalBases, clearLegacyLocalBases, type Base } from './lib/bases'
 import { dropFromScanCache, clearScanCache } from './lib/query'
-import { clearTodoCache } from './lib/todos'
+import { clearTodoCache, dropFromTodoCache } from './lib/todos'
 import { clearSearchCache, dropFromSearchCache } from './lib/search'
-import { clearSimilarCache } from './lib/similar'
+import { clearSimilarCache, dropFromSimilarCache } from './lib/similar'
 import { normalizeDoc } from './lib/canvas'
 import { escapeRegExp } from './lib/md'
 import {
@@ -21,6 +32,8 @@ import {
   normTag,
   supertagsFromParsed,
   TAGS_DIR,
+  templateBody,
+  templateChain,
   type FieldDef
 } from './lib/supertags'
 
@@ -46,7 +59,6 @@ export type ViewMode =
   | 'assets'
   | 'tags'
   | 'canvas'
-  | 'tend'
 export type ModalKind = 'settings' | 'help' | 'compile' | 'task' | null
 
 /** One back/forward history step. A note opens the editor; a view step restores a
@@ -162,6 +174,15 @@ interface VersoState {
   /** All vaults the user has opened, most-recent first — for the sidebar switcher. */
   recentVaults: string[]
   files: NoteFile[]
+  /** O(1) membership set mirroring `files` — avoids `files.some(...)` on hot paths. */
+  fileSet: Set<string>
+  /** Prebuilt O(1) filename/path resolver mirroring `files`. */
+  fileResolver: LinkResolver
+  /** Path of a freshly created "Untitled" note whose title input should auto-focus. */
+  focusTitleFor: string | null
+  clearFocusTitle: () => void
+  /** O(1) wikilink resolution: real filenames first, then frontmatter aliases via `index`. */
+  resolveLink: (raw: string) => string | null
   texts: Record<string, string>
   /** Bumped on every text change. `texts` is mutated IN PLACE on the typing hot
    *  path (same map identity, so per-keystroke cloning never happens) — subscribe
@@ -197,6 +218,8 @@ interface VersoState {
   accent: string
   /** Contents of the vault's `.verso/custom.css`, injected into the page (or null). */
   customCss: string | null
+  /** The vault's `.verso/custom.css` while this machine hasn't agreed to apply it. */
+  customCssUntrusted: string | null
   /** Editor font family key (see EDITOR_FONTS) and base font size in px. */
   editorFont: string
   editorFontSize: number
@@ -247,6 +270,8 @@ interface VersoState {
   setAccent: (key: string) => void
   /** Re-read `.verso/custom.css` from the vault (called on load and on file change). */
   reloadCustomCss: () => Promise<void>
+  /** Apply (and remember for this vault) the custom.css awaiting trust; or dismiss it. */
+  trustCustomCss: (apply: boolean) => void
   dismissSaveError: () => void
   toggleSidebar: () => void
   toggleRightbar: () => void
@@ -255,9 +280,6 @@ interface VersoState {
   toggleZen: () => void
   /** Append `- [ ] text` to today's daily note, creating it if today is new. */
   addTaskToToday: (text: string) => Promise<void>
-  /** Folders Tend leaves alone (`.verso/tend.json`), loaded per vault. */
-  tendIgnore: string[]
-  setTendIgnore: (folders: string[]) => void
   setEditorFont: (key: string) => void
   setEditorFontSize: (px: number) => void
   setReadingWidth: (key: string) => void
@@ -283,6 +305,20 @@ interface VersoState {
   createSupertag: (name: string, opts?: { open?: boolean }) => Promise<string | null>
   /** Write a supertag's field schema to its definition note. */
   setSupertagFields: (defPath: string, fields: FieldDef[]) => Promise<void>
+  /** Set the parent tags a typed tag inherits fields (and its template) from. */
+  setSupertagExtends: (defPath: string, parents: string[]) => Promise<void>
+  /** Persist a tag page's base settings (layout, grouping, sort, views) in the
+   *  definition note's hidden `_view` frontmatter. */
+  setSupertagView: (defPath: string, view: Record<string, unknown>) => Promise<void>
+  /** Create an "Untitled" note pre-filled for a base: in `folder`, tagged `tag`
+   *  (with that typed tag's template body), carrying `props`. Opens it beside the
+   *  base (`side`) or in the main pane. Returns the new path. */
+  createNoteWith: (opts: {
+    folder?: string
+    tag?: string
+    props?: Record<string, unknown>
+    side?: boolean
+  }) => Promise<string | null>
   /** Delete a tag's definition note, i.e. its schema. The tag itself survives on
    *  every note carrying it — this demotes a typed tag back to a plain one (and,
    *  for a tag nothing uses, removes it entirely). */
@@ -393,6 +429,11 @@ function buildIndex(parsed: Record<string, ParsedNote>, texts: Record<string, st
   return new VaultIndex(Object.values(parsed), texts)
 }
 
+function filesState(files: NoteFile[]): { files: NoteFile[]; fileSet: Set<string>; fileResolver: LinkResolver } {
+  const paths = files.map((f) => f.path)
+  return { files, fileSet: new Set(paths), fileResolver: makeResolver(paths) }
+}
+
 /** Templates are simply the notes living under the `Templates/` folder. */
 export function templatesFromFiles(files: NoteFile[]): TemplateFile[] {
   return files
@@ -433,9 +474,21 @@ async function loadWorkspaceBases(): Promise<Base[]> {
   if (legacy.length === 0) return vault
   const ids = new Set(vault.map((b) => b.id))
   const merged = [...vault, ...legacy.filter((b) => !ids.has(b.id))]
-  clearLegacyLocalBases()
-  await window.verso.writeBases(merged)
+  // Clear the old copy only once the vault file really holds it — a failed write
+  // after clearing would lose every base.
+  const res = await window.verso.writeBases(merged)
+  if (res.ok) clearLegacyLocalBases()
   return merged
+}
+
+/** Vault roots whose `.verso/custom.css` this machine has agreed to apply. */
+function cssTrusted(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem('verso-css-trusted') ?? '[]')
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  } catch {
+    return []
+  }
 }
 
 export const useStore = create<VersoState>((set, get) => {
@@ -480,18 +533,41 @@ export const useStore = create<VersoState>((set, get) => {
       // back to a full rebuild. `withContentChanges` returns null when it can't patch.
       const incremental =
         !removed && reparsed.length ? get().index.withContentChanges(reparsed, texts) : null
+      // The spelling vocabulary is names + aliases + tags of EVERY note — rebuild it
+      // only when one of those could have changed, not on each typing pause.
+      const before = get().parsed
+      const vocabChanged =
+        !incremental ||
+        reparsed.some((b) => {
+          const a = before[b.path]
+          return (
+            !a ||
+            a.name !== b.name ||
+            (a.aliases ?? []).join('\0') !== (b.aliases ?? []).join('\0') ||
+            a.tags.join('\0') !== b.tags.join('\0')
+          )
+        })
       set({
         parsed,
         parsedChanges: changed(touched),
         index: incremental ?? buildIndex(parsed, texts)
       })
-      publishVaultWords(parsed)
+      if (vocabChanged) publishVaultWords(parsed)
     }, 200)
   }
+  // Monotonic per-path edit counter: bumped on every local text mutation so an
+  // in-flight watcher `readNote` that started BEFORE a click/keystroke never
+  // overwrites the newer in-memory state when its IPC promise resolves.
+  const localEditSeq = new Map<string, number>()
+  const bumpLocalSeq = (path: string): void => {
+    localEditSeq.set(path, (localEditSeq.get(path) ?? 0) + 1)
+  }
+
   // Typing hot path: mutate just the changed note's text in place (cloning a 50k-key
   // map every keystroke is what caused input lag at scale) and defer parsing + the
   // index rebuild to the debounce. `parsed`/`index` consumers are eventually consistent.
   const updateText = (path: string, text: string): void => {
+    bumpLocalSeq(path)
     const texts = get().texts
     texts[path] = text
     set({ texts, textsTick: get().textsTick + 1 })
@@ -499,17 +575,32 @@ export const useStore = create<VersoState>((set, get) => {
     scheduleIndexRebuild()
   }
   // Immediate update for one-off writes (properties, task toggles) that aren't
-  // per-keystroke — re-derive this note's `parsed` entry right away. The debounced
-  // rebuild patches incrementally; `withContentChanges` itself falls back to a full
-  // rebuild when the edit could shift resolution vault-wide (alias changes).
+  // per-keystroke — re-derive this note's `parsed` entry AND patch `index`
+  // synchronously in O(1 note) so controlled checkboxes in QueryView / TodosView /
+  // JournalView update on the click frame instead of snapping back for 200ms.
   const updateNoteState = (path: string, text: string): void => {
-    set({
-      texts: { ...get().texts, [path]: text },
-      parsed: { ...get().parsed, [path]: parseNote(path, text) },
-      parsedChanges: changed([path])
-    })
-    dirtyPaths.add(path)
-    scheduleIndexRebuild()
+    bumpLocalSeq(path)
+    const note = parseNote(path, text)
+    const texts = { ...get().texts, [path]: text }
+    const parsed = { ...get().parsed, [path]: note }
+    const incremental = get().index.withContentChanges([note], texts)
+    if (incremental) {
+      dirtyPaths.delete(path)
+      set({
+        texts,
+        parsed,
+        parsedChanges: changed([path]),
+        index: incremental
+      })
+    } else {
+      set({
+        texts,
+        parsed,
+        parsedChanges: changed([path])
+      })
+      dirtyPaths.add(path)
+      scheduleIndexRebuild()
+    }
   }
 
   /** The text a brand-new daily note starts from: `Templates/Journal.md` (or
@@ -520,7 +611,11 @@ export const useStore = create<VersoState>((set, get) => {
       (f) => f.path.startsWith('Templates/') && /^journal( template)?$/i.test(f.name)
     )
     if (!tpl) return ''
-    return applyTemplate((await window.verso.readNote(tpl.path))?.text ?? '', basename(path), new Date())
+    // The template's {{date}} is the DAY's date, not today's: opening last Tuesday
+    // from the calendar stamped it with whatever day you happened to click it on.
+    const iso = basename(path).match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    const day = iso ? new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]), 12) : new Date()
+    return applyTemplate((await window.verso.readNote(tpl.path))?.text ?? '', basename(path), day)
   }
 
   /** Hand the spellchecker the vault's own proper nouns — note names, aliases and
@@ -542,15 +637,15 @@ export const useStore = create<VersoState>((set, get) => {
   const queueWrite = (p: string, t: string): Promise<void> => {
     const chained = (writeChains.get(p) ?? Promise.resolve()).then(async () => {
       const res = await window.verso.writeNote(p, t)
-      if (res.ok && !get().files.some((f) => f.path === p)) {
+      if (res.ok && !get().fileSet.has(p)) {
         // Writing a path the app has never seen CREATES the file, but the
         // watcher's `add` for our own write is echo-suppressed — so without this
         // the note exists on disk and never appears in the tree. `mtime` is
         // approximate until the next real read corrects it.
         set((st) =>
-          st.files.some((f) => f.path === p)
+          st.fileSet.has(p)
             ? {}
-            : { files: [...st.files, { path: p, name: basename(p), mtime: Date.now() }] }
+            : filesState([...st.files, { path: p, name: basename(p), mtime: Date.now() }])
         )
       }
       if (res.ok && res.conflictPath) {
@@ -621,6 +716,7 @@ export const useStore = create<VersoState>((set, get) => {
    * pass, then by one real index build at the end.
    */
   const hydrateVault = async (gen: number, paths: string[]): Promise<void> => {
+    let loaded = Object.keys(get().texts).length
     for (let i = 0; i < paths.length; i += HYDRATE_CHUNK) {
       if (gen !== loadGen) return // vault switched under us
       const slice = paths.slice(i, i + HYDRATE_CHUNK)
@@ -636,6 +732,7 @@ export const useStore = create<VersoState>((set, get) => {
         // (ensureLoaded) or edited while the rest of the vault streamed in.
         if (texts[path] !== undefined) continue
         texts[path] = text
+        loaded++
         if (cached) {
           parsed[path] = cached as ParsedNote
         } else {
@@ -645,7 +742,7 @@ export const useStore = create<VersoState>((set, get) => {
         }
       }
       if (fresh.length) void window.verso.saveParseCache(fresh)
-      set({ texts, textsTick: get().textsTick + 1, loadedCount: Object.keys(texts).length })
+      set({ texts, textsTick: get().textsTick + 1, loadedCount: loaded })
     }
     if (gen !== loadGen) return
     // One index build for the whole vault, once. Swapping `parsed` for a fresh object
@@ -669,6 +766,8 @@ export const useStore = create<VersoState>((set, get) => {
     // debounced index/flush that fired after the swap would land on the new vault.
     pending.clear()
     dirtyPaths.clear()
+    localEditSeq.clear()
+    invalidateAssetIndex()
     if (indexTimer) clearTimeout(indexTimer)
     if (flushTimer) clearTimeout(flushTimer)
     indexTimer = null
@@ -703,7 +802,8 @@ export const useStore = create<VersoState>((set, get) => {
     if (gen !== loadGen) return
     set({
       workspace: ws,
-      files: ws.files,
+      ...filesState(ws.files),
+      focusTitleFor: null,
       texts,
       parsed,
       parsedChanges: changed(null),
@@ -732,11 +832,6 @@ export const useStore = create<VersoState>((set, get) => {
     const bases = await loadWorkspaceBases()
     if (gen !== loadGen) return
     set({ bases, activeBaseId: bases[0]?.id ?? null })
-    // Per-vault, like the bases above — which folders are reference material is
-    // a fact about the notes, not about this machine.
-    const tendIgnore = await window.verso.readTendIgnore()
-    if (gen !== loadGen) return
-    set({ tendIgnore })
     const canvases = await window.verso.listCanvases()
     if (gen !== loadGen) return
     set({ canvases, activeCanvasPath: canvases[0]?.path ?? null })
@@ -749,6 +844,55 @@ export const useStore = create<VersoState>((set, get) => {
    * not have been read yet — without this the editor would open it blank and then pop
    * in seconds later.
    */
+  /**
+   * A note's text for a MUTATION — loading it first if hydration hasn't reached it.
+   * `texts[path] ?? ''` is only safe for display: a write built on it replaces a note
+   * that simply hasn't streamed in yet with frontmatter and nothing else. Returns
+   * null when the note exists but couldn't be read, so the caller aborts instead.
+   */
+  const loadedText = async (path: string): Promise<string | null> => {
+    if (get().texts[path] === undefined) await ensureLoaded(path)
+    const t = get().texts[path]
+    if (t !== undefined) return t
+    if (!get().files.some((f) => f.path === path)) return '' // genuinely new
+    set({ saveError: `Couldn't read ${path} — left it untouched` })
+    return null
+  }
+
+  /** Land EVERY pending save — the note buffer AND the out-of-store savers (a
+   *  canvas's own debounce, via flushbus) — before the vault changes under them.
+   *  Main resolves paths against the CURRENT root, so a canvas flush that ran after
+   *  the switch wrote vault A's board into vault B. */
+  const flushBeforeSwitch = async (): Promise<void> => {
+    await Promise.all([get().dirty ? flushAll() : undefined, flushRegistered()])
+  }
+
+  /** A typed tag's instance template — its definition note's body (else the nearest
+   *  ancestor's), with `{{title}}`/`{{date}}` filled in. '' when there is none. */
+  const supertagTemplate = async (tag: string, title: string): Promise<string> => {
+    const index = buildSupertagIndex(supertagsFromParsed(get().parsed))
+    for (const st of templateChain(tag, index)) {
+      const raw = await loadedText(st.path)
+      const body = raw ? templateBody(parseFrontmatter(raw).body, st.name) : ''
+      if (body) return applyTemplate(body, title, new Date())
+    }
+    return ''
+  }
+
+  /** Resolves once background hydration has finished (immediately if it has). A
+   *  vault-wide sweep — a rename's link rewrite — must see EVERY note, not just the
+   *  ones that happen to have streamed in. */
+  const whenHydrated = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (!get().vaultLoading) return resolve()
+      const unsub = useStore.subscribe((st) => {
+        if (!st.vaultLoading) {
+          unsub()
+          resolve()
+        }
+      })
+    })
+
   const ensureLoaded = async (path: string): Promise<void> => {
     if (get().texts[path] !== undefined) return
     const content = await window.verso.readNote(path)
@@ -764,15 +908,25 @@ export const useStore = create<VersoState>((set, get) => {
       loadedCount: Object.keys(texts).length
     })
   }
-  /** True if `path` has an unsaved buffered edit (used to avoid watcher clobber). */
-  const isPending = (path: string): boolean => pending.has(path)
+  /** True if `path` has an unsaved buffered edit or an IPC disk write still in flight. */
+  const isPending = (path: string): boolean => pending.has(path) || writeChains.has(path)
 
   /** Show a note in the main pane (no history record). */
   const activateNote = (path: string): void => {
     if (get().dirty) void flushAll()
     void ensureLoaded(path) // may still be streaming in — don't open it blank
-    set({ activePath: path, view: 'editor' })
+    // One editor per note: two BlockEditors on the same path each hold their own
+    // block state, and whichever re-serialised last silently undid the other's edits.
+    const sidePanes = get().sidePanes
+    const dup = sidePanes.some((p) => p.kind === 'note' && p.path === path)
+    set({
+      activePath: path,
+      view: 'editor',
+      ...(dup ? { sidePanes: sidePanes.filter((p) => !(p.kind === 'note' && p.path === path)) } : {})
+    })
   }
+  /** The main pane is already editing `path` — a split of it would be a second editor. */
+  const shownInMain = (path: string): boolean => get().view === 'editor' && get().activePath === path
 
   /** Sibling note paths in a folder, ordered by `_order` then name. */
   const siblingPaths = (folder: string): string[] => {
@@ -792,7 +946,9 @@ export const useStore = create<VersoState>((set, get) => {
     for (let k = 0; k < ordered.length; k++) {
       const p = ordered[k]
       if (get().parsed[p]?.frontmatter._order !== k) {
-        await get().setNoteProperties(p, { ...getFrontmatter(get().texts[p] ?? ''), _order: k })
+        const t = await loadedText(p)
+        if (t === null) continue
+        await get().setNoteProperties(p, { ...getFrontmatter(t), _order: k })
       }
     }
   }
@@ -850,8 +1006,7 @@ export const useStore = create<VersoState>((set, get) => {
   const restoreEntry = (entry: HistEntry): void => {
     if (get().dirty) void flushAll()
     if (entry.kind === 'note') {
-      void ensureLoaded(entry.path) // may still be streaming in — don't open it blank
-      set({ activePath: entry.path, view: 'editor' })
+      activateNote(entry.path)
     } else {
       set({
         view: entry.view,
@@ -866,6 +1021,11 @@ export const useStore = create<VersoState>((set, get) => {
     workspace: null,
     recentVaults: [],
     files: [],
+    fileSet: new Set(),
+    fileResolver: makeResolver([]),
+    focusTitleFor: null,
+    clearFocusTitle: () => set({ focusTitleFor: null }),
+    resolveLink: (raw) => get().fileResolver.resolve(parseTarget(raw).page) ?? get().index.resolvePath(raw),
     texts: {},
     textsTick: 0,
     vaultLoading: false,
@@ -897,13 +1057,13 @@ export const useStore = create<VersoState>((set, get) => {
     theme: (localStorage.getItem('verso-theme') as ThemeName | null) ?? 'dark',
     accent: localStorage.getItem('verso-accent') ?? 'indigo',
     customCss: null,
+    customCssUntrusted: null,
     // Same Paper-implies-Serif default as setTheme, applied on boot.
     editorFont:
       localStorage.getItem('verso-font') ??
       (localStorage.getItem('verso-theme') === 'paper' ? 'serif' : 'sans'),
     editorFontSize: Number(localStorage.getItem('verso-fontsize')) || 16,
     readingWidth: localStorage.getItem('verso-reading-width') ?? 'normal',
-    tendIgnore: [],
     indentGuides: (localStorage.getItem('verso-guides') as IndentGuides | null) ?? 'plain',
     spellcheck: localStorage.getItem('verso-spellcheck') !== 'off',
     smartLinkTitles: localStorage.getItem('verso-smart-titles') !== 'off',
@@ -935,7 +1095,26 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     reloadCustomCss: async () => {
-      set({ customCss: await window.verso.readCustomCss() })
+      // A vault's CSS can restyle the whole app and (via url()) make requests, so a
+      // vault you downloaded or were sent doesn't get to run it until you say so.
+      // Trust is per MACHINE and per vault — a security choice, not vault data.
+      const css = await window.verso.readCustomCss()
+      const root = get().workspace?.root ?? ''
+      if (css && !cssTrusted().includes(root)) set({ customCss: null, customCssUntrusted: css })
+      else set({ customCss: css, customCssUntrusted: null })
+    },
+
+    trustCustomCss: (apply) => {
+      const css = get().customCssUntrusted
+      if (apply && css) {
+        const root = get().workspace?.root ?? ''
+        try {
+          localStorage.setItem('verso-css-trusted', JSON.stringify([...cssTrusted(), root]))
+        } catch {
+          /* still applies for this session */
+        }
+        set({ customCss: css, customCssUntrusted: null })
+      } else set({ customCssUntrusted: null })
     },
 
     dismissSaveError: () => set({ saveError: null }),
@@ -981,11 +1160,6 @@ export const useStore = create<VersoState>((set, get) => {
       set({ spellcheck: on })
     },
 
-    setTendIgnore: (tendIgnore) => {
-      void window.verso.writeTendIgnore(tendIgnore)
-      set({ tendIgnore })
-    },
-
     setReadingWidth: (readingWidth) => {
       localStorage.setItem('verso-reading-width', readingWidth)
       set({ readingWidth })
@@ -1027,6 +1201,7 @@ export const useStore = create<VersoState>((set, get) => {
       const created = await window.verso.createNote(path, text)
       if (created) {
         await get().applyFileEvent({ type: 'add', file: created })
+        set({ focusTitleFor: created.path })
         get().openNote(created.path)
       }
     },
@@ -1035,7 +1210,10 @@ export const useStore = create<VersoState>((set, get) => {
       const index = buildSupertagIndex(supertagsFromParsed(get().parsed))
       const st = index.get(normTag(tag))
       const display = st?.name ?? tag.replace(/^#/, '').trim()
-      const data = { ...getFrontmatter(get().texts[notePath] ?? '') }
+      const curText = await loadedText(notePath)
+      if (curText === null) return
+      const { data: fm, body } = parseFrontmatter(curText)
+      const data = { ...fm }
       const existing = Array.isArray(data.tags)
         ? data.tags.map(String)
         : typeof data.tags === 'string'
@@ -1043,16 +1221,22 @@ export const useStore = create<VersoState>((set, get) => {
           : []
       if (existing.some((t) => normTag(t) === normTag(display))) return // already an instance
       data.tags = [...existing, display]
-      await get().setNoteProperties(notePath, data)
+      // An EMPTY note becoming an instance gets the tag's template body too. A note
+      // with anything in it is left alone — tagging must never rewrite your text.
+      const tpl = body.trim() ? '' : await supertagTemplate(tag, basename(notePath))
+      if (!tpl) return get().setNoteProperties(notePath, data)
+      const text = replaceFrontmatter(tpl + '\n', data)
+      updateNoteState(notePath, text)
+      pending.delete(notePath)
+      syncDirty()
+      await queueWrite(notePath, text)
     },
 
     ensureEntity: async (name, tag) => {
-      const existing = resolveTarget(
-        name,
-        get().files.map((f) => f.path)
-      )
+      const existing = get().fileResolver.resolve(parseTarget(name).page)
       let path = existing
       if (!path) {
+        // Created empty; applySupertag below fills in the tag's template body.
         const created = await window.verso.createNote(pathForNewNote(name), '')
         if (!created) return name
         await get().applyFileEvent({ type: 'add', file: created })
@@ -1091,9 +1275,52 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     setSupertagFields: async (defPath, fields) => {
-      const data = { ...getFrontmatter(get().texts[defPath] ?? '') }
+      const defText = await loadedText(defPath)
+      if (defText === null) return
+      const data = { ...getFrontmatter(defText) }
       data.fields = fieldsToFrontmatter(fields)
       await get().setNoteProperties(defPath, data)
+    },
+
+    setSupertagExtends: async (defPath, parents) => {
+      const defText = await loadedText(defPath)
+      if (defText === null) return
+      const data = { ...getFrontmatter(defText) }
+      const clean = [...new Set(parents.map((p) => p.replace(/^#/, '').trim()).filter(Boolean))]
+      if (clean.length) data.extends = clean
+      else delete data.extends
+      await get().setNoteProperties(defPath, data)
+    },
+
+    setSupertagView: async (defPath, view) => {
+      const defText = await loadedText(defPath)
+      if (defText === null) return
+      await get().setNoteProperties(defPath, { ...getFrontmatter(defText), _view: view })
+    },
+
+    createNoteWith: async ({ folder = '', tag = '', props = {}, side = true }) => {
+      const taken = new Set(get().files.map((f) => f.path.toLowerCase()))
+      const prefix = folder ? `${folder}/` : ''
+      let path = `${prefix}Untitled.md`
+      for (let i = 1; taken.has(path.toLowerCase()); i++) path = `${prefix}Untitled ${i}.md`
+      const data: Record<string, unknown> = { ...props }
+      let body = ''
+      if (tag) {
+        const st = buildSupertagIndex(supertagsFromParsed(get().parsed)).get(normTag(tag))
+        data.tags = [st?.name ?? tag.replace(/^#/, '').trim()]
+        body = await supertagTemplate(tag, basename(path))
+      }
+      const text = Object.keys(data).length ? replaceFrontmatter(body ? body + '\n' : '', data) : body
+      const created = await window.verso.createNote(path, text)
+      if (!created) {
+        set({ saveError: `Couldn't create ${path}` })
+        return null
+      }
+      await get().applyFileEvent({ type: 'add', file: created })
+      set({ focusTitleFor: created.path })
+      if (side) get().previewInSidePane(created.path)
+      else get().openNote(created.path)
+      return created.path
     },
 
     applySupertagToFolder: async (folder, tag) => {
@@ -1118,7 +1345,7 @@ export const useStore = create<VersoState>((set, get) => {
       }
       const fieldMap = new Map<string, FieldDef>()
       for (const f of notes) {
-        const fm = getFrontmatter(get().texts[f.path] ?? '')
+        const fm = getFrontmatter((await loadedText(f.path)) ?? '')
         for (const [k, v] of Object.entries(fm)) {
           if (k.startsWith('_') || k === 'tags' || k === 'pinned' || fieldMap.has(k)) continue
           if (v === undefined || v === null || v === '') continue
@@ -1148,7 +1375,9 @@ export const useStore = create<VersoState>((set, get) => {
       const raw = (await window.verso.readNote(templatePath))?.text ?? ''
       const noteName = get().files.find((f) => f.path === notePath)?.name ?? basename(notePath)
       const tpl = parseFrontmatter(applyTemplate(raw, noteName, new Date()))
-      const cur = parseFrontmatter(get().texts[notePath] ?? '')
+      const noteText = await loadedText(notePath)
+      if (noteText === null) return
+      const cur = parseFrontmatter(noteText)
       // Template properties fill in; the note's own existing values win.
       const mergedFm = { ...tpl.data, ...cur.data }
       const combinedBody = [cur.body.trimEnd(), tpl.body.trim()].filter(Boolean).join('\n\n')
@@ -1176,7 +1405,9 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     setBases: (bases) => {
-      void window.verso.writeBases(bases)
+      void window.verso.writeBases(bases).then((r) => {
+        if (!r.ok) set({ saveError: `Couldn't save bases: ${r.error}` })
+      })
       const activeBaseId = bases.some((b) => b.id === get().activeBaseId)
         ? get().activeBaseId
         : (bases[0]?.id ?? null)
@@ -1260,6 +1491,8 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     openWorkspace: async () => {
+      // applyWorkspace drops every queued write, so land them on the OLD vault first.
+      await flushBeforeSwitch()
       set({ loading: true })
       try {
         const ws = await window.verso.openWorkspace()
@@ -1271,6 +1504,7 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     openDemoVault: async () => {
+      await flushBeforeSwitch()
       set({ loading: true })
       try {
         const ws = await window.verso.openDemoVault()
@@ -1283,7 +1517,7 @@ export const useStore = create<VersoState>((set, get) => {
 
     switchVault: async (root) => {
       if (get().workspace?.root === root) return
-      if (get().dirty) await flushAll() // don't lose unsaved edits on swap
+      await flushBeforeSwitch() // don't lose unsaved edits on swap
       set({ loading: true })
       try {
         const ws = await window.verso.loadWorkspace(root)
@@ -1302,6 +1536,8 @@ export const useStore = create<VersoState>((set, get) => {
     reloadVault: async () => {
       const ws = get().workspace
       if (!ws) return
+      // Re-reading from disk would otherwise replace unsaved text with the stale file.
+      await flushBeforeSwitch()
       const fresh = await window.verso.loadWorkspace(ws.root)
       if (!fresh) return
       const gen = ++loadGen
@@ -1326,7 +1562,7 @@ export const useStore = create<VersoState>((set, get) => {
       clearSimilarCache()
       set({
         workspace: fresh,
-        files: fresh.files,
+        ...filesState(fresh.files),
         texts,
         parsed,
         parsedChanges: changed(null),
@@ -1354,6 +1590,7 @@ export const useStore = create<VersoState>((set, get) => {
     clearFindRequest: () => set({ findRequest: null }),
 
     openInSidePane: (path) => {
+      if (shownInMain(path)) return
       const panes = get().sidePanes
       if (panes.some((p) => p.kind === 'note' && p.path === path)) return // already open in a split
       void ensureLoaded(path) // may still be streaming in — don't open it blank
@@ -1361,6 +1598,7 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     previewInSidePane: (path) => {
+      if (shownInMain(path)) return
       const panes = get().sidePanes
       if (panes.some((p) => p.kind === 'note' && p.path === path)) return // already showing
       void ensureLoaded(path)
@@ -1429,7 +1667,7 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     setNoteBody: (path, body) => {
-      const raw = parseFrontmatter(get().texts[path] ?? '').raw
+      const raw = frontmatterRawFast(get().texts[path] ?? '')
       get().editNote(path, raw ? `${raw}\n${body}` : body)
     },
 
@@ -1443,7 +1681,9 @@ export const useStore = create<VersoState>((set, get) => {
     hasPendingEdit: (path) => pending.has(path),
 
     setNoteProperties: async (path, data) => {
-      const cur = get().texts[path] ?? ''
+      flushRegistered()
+      const cur = await loadedText(path)
+      if (cur === null) return
       const text = replaceFrontmatter(cur, data)
       updateNoteState(path, text)
       pending.delete(path)
@@ -1452,7 +1692,9 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     setTableWidths: async (path, index, widths) => {
-      const data = { ...getFrontmatter(get().texts[path] ?? '') }
+      const t = await loadedText(path)
+      if (t === null) return
+      const data = { ...getFrontmatter(t) }
       const tw = { ...((data._tableWidths as Record<string, number[]>) ?? {}) }
       tw[index] = widths
       data._tableWidths = tw
@@ -1460,15 +1702,17 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     togglePin: async (path) => {
-      const data = { ...getFrontmatter(get().texts[path] ?? '') }
+      const t = await loadedText(path)
+      if (t === null) return
+      const data = { ...getFrontmatter(t) }
       if (data.pinned) delete data.pinned
       else data.pinned = true
       await get().setNoteProperties(path, data)
     },
 
     linkUnlinked: async (sourcePath, line, name) => {
-      const text = get().texts[sourcePath]
-      if (text === undefined) return
+      const text = await loadedText(sourcePath)
+      if (text === null) return
       const lines = text.split('\n')
       if (line < 0 || line >= lines.length) return
       const next = wrapMention(lines[line], name)
@@ -1501,10 +1745,11 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     toggleTask: async (path, line) => {
+      flushRegistered()
       const cur = get().texts[path]
       if (cur === undefined) return
       const lines = cur.split('\n')
-      const m = lines[line]?.match(/^(\s*- \[)([ xX])(\].*)$/)
+      const m = lines[line]?.match(/^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\].*)$/)
       if (!m) return
       lines[line] = m[1] + (m[2].toLowerCase() === 'x' ? ' ' : 'x') + m[3]
       const text = lines.join('\n')
@@ -1518,11 +1763,7 @@ export const useStore = create<VersoState>((set, get) => {
 
     navigate: async (raw, side = false) => {
       // Real filenames first (immediate); then frontmatter aliases via the index.
-      const existing =
-        resolveTarget(
-          raw,
-          get().files.map((f) => f.path)
-        ) ?? get().index.resolvePath(raw)
+      const existing = get().resolveLink(raw)
       if (existing) {
         side ? get().openInSidePane(existing) : get().openNote(existing)
         return
@@ -1534,12 +1775,24 @@ export const useStore = create<VersoState>((set, get) => {
         side ? get().openInSidePane(daily) : get().openNote(daily)
         return
       }
+      // A link to a FILE (`[[photo.png]]`, `[[report.pdf]]`) opens that file — it
+      // must never mint `photo.png.md`, a phantom note that then sits in the tree.
+      if (FILE_LINK_RE.test(raw)) {
+        const asset = await resolveAsset(parseTarget(raw).page)
+        if (asset && /\.pdf$/i.test(asset)) get().openPdf(asset)
+        else if (asset) void window.verso.revealNote(asset) // no in-app viewer: show it in Finder
+        else set({ saveError: `No file named ${raw} in this vault` })
+        return
+      }
       const path = pathForNewNote(raw)
       // Start with an empty body — the title comes from the filename (shown at the top),
       // so the note opens as a blank paragraph ready for typing.
       const created = await window.verso.createNote(path, '')
       if (created) {
         await get().applyFileEvent({ type: 'add', file: created })
+        if (!side && /^Untitled(\s+\d+)?$/i.test(created.name)) {
+          set({ focusTitleFor: created.path })
+        }
         side ? get().openInSidePane(created.path) : get().openNote(created.path)
       } else {
         set({ saveError: `Couldn't create ${path}` })
@@ -1549,7 +1802,9 @@ export const useStore = create<VersoState>((set, get) => {
     ensureDailyNote: async (iso) => {
       const path = dailyPath(iso)
       const exists = get().files.some((f) => f.path === path)
-      const empty = !(get().texts[path] ?? '').trim()
+      // An existing day that hasn't streamed in yet is NOT blank — reseeding it
+      // from the template would overwrite whatever was written that day.
+      const empty = !((exists ? await loadedText(path) : '') ?? 'unreadable').trim()
       // Seed from `Templates/Journal.md` when the day is brand-new or still blank.
       if (!exists || empty) {
         const seed = await dailySeed(path)
@@ -1565,16 +1820,15 @@ export const useStore = create<VersoState>((set, get) => {
 
     primeDailyNote: async (iso) => {
       const path = dailyPath(iso)
-      if (get().files.some((f) => f.path === path)) return // already a real note
+      if (get().fileSet.has(path)) return // already a real note
       if (get().texts[path] !== undefined) return // already primed
       const seed = await dailySeed(path)
-      if (!seed) return
       // Re-check across the await: a watcher `add` or an ensureDailyNote may have
       // landed while the template was being read.
-      if (get().files.some((f) => f.path === path) || get().texts[path] !== undefined) return
+      if (get().fileSet.has(path) || get().texts[path] !== undefined) return
       // `texts` ONLY, deliberately not `parsed`: an unwritten day must not reach
-      // the index, and so must never show up in search, the graph, backlinks or
-      // Tend. The first keystroke runs the normal edit path, which parses it and
+      // the index, and so must never show up in search, the graph or
+      // backlinks. The first keystroke runs the normal edit path, which parses it and
       // writes it — and `queueWrite` then registers the new file.
       set({ texts: { ...get().texts, [path]: seed }, textsTick: get().textsTick + 1 })
     },
@@ -1617,11 +1871,19 @@ export const useStore = create<VersoState>((set, get) => {
         await get().refreshCanvases()
         return
       }
-      if (!evPath.toLowerCase().endsWith('.md')) return // asset events don't affect note state
+      if (!evPath.toLowerCase().endsWith('.md')) {
+        invalidateAssetIndex() // asset events don't affect note state — only the name lookup
+        return
+      }
 
       if (event.type === 'unlink') {
+        // A buffered edit for a deleted note would be flushed 600ms later and
+        // resurrect the file the user (or sync) just removed.
+        if (pending.delete(event.path)) syncDirty()
         dropFromScanCache(event.path)
         dropFromSearchCache(event.path)
+        dropFromTodoCache(event.path)
+        dropFromSimilarCache(event.path)
         // Merge onto the latest state (a functional update) so concurrent events
         // can't clobber each other.
         set((state) => {
@@ -1631,7 +1893,7 @@ export const useStore = create<VersoState>((set, get) => {
           delete texts[event.path]
           delete parsed[event.path]
           return {
-            files,
+            ...filesState(files),
             texts,
             parsed,
             parsedChanges: changed([event.path]),
@@ -1653,6 +1915,8 @@ export const useStore = create<VersoState>((set, get) => {
       if (event.type === 'rename') {
         dropFromScanCache(event.oldPath)
         dropFromSearchCache(event.oldPath)
+        dropFromTodoCache(event.oldPath)
+        dropFromSimilarCache(event.oldPath)
         // An unsaved buffer follows the file — and wins over what's on disk, so a
         // keystroke typed right around the move isn't clobbered by this event.
         if (pending.has(event.oldPath)) {
@@ -1677,7 +1941,7 @@ export const useStore = create<VersoState>((set, get) => {
           }
           const moved = content !== null
           return {
-            files,
+            ...filesState(files),
             texts,
             parsed,
             parsedChanges: changed([event.oldPath, event.path]),
@@ -1702,8 +1966,10 @@ export const useStore = create<VersoState>((set, get) => {
       }
 
       const { file } = event
-      // Don't stomp a buffer with unsaved edits.
-      if (event.type === 'change' && isPending(file.path)) return
+      // Don't stomp a buffer with unsaved edits or an in-flight disk write (an `add`
+      // too: sync tools that replace by delete+create arrive as one).
+      if (isPending(file.path)) return
+      const seqBefore = localEditSeq.get(file.path) ?? 0
       // Read first (this awaits), THEN merge onto the freshest state — otherwise
       // a burst of adds would each start from the same stale snapshot and overwrite
       // one another, so only the last few would survive.
@@ -1711,12 +1977,13 @@ export const useStore = create<VersoState>((set, get) => {
       if (content === null) return
       let deferredRebuild = false
       set((state) => {
-        // Re-check after the await: an edit may have started while we were reading.
-        if (event.type === 'change' && isPending(file.path)) return {}
+        // Re-check after the await: a local edit or checkbox toggle may have happened
+        // while `readNote` was in flight, making `content.text` stale.
+        if (isPending(file.path) || (localEditSeq.get(file.path) ?? 0) !== seqBefore) return {}
         const texts = { ...state.texts, [file.path]: content.text }
         const note = parseNote(file.path, content.text)
         const parsed = { ...state.parsed, [file.path]: note }
-        const known = state.files.some((f) => f.path === file.path)
+        const known = state.fileSet.has(file.path)
         const files = known
           ? state.files.map((f) => (f.path === file.path ? file : f))
           : [...state.files, file]
@@ -1726,7 +1993,13 @@ export const useStore = create<VersoState>((set, get) => {
         const incremental =
           event.type === 'change' && known ? state.index.withContentChanges([note], texts) : null
         deferredRebuild = !incremental
-        return { files, texts, parsed, parsedChanges: changed([file.path]), index: incremental ?? state.index }
+        return {
+          ...(known ? { files } : filesState(files)),
+          texts,
+          parsed,
+          parsedChanges: changed([file.path]),
+          index: incremental ?? state.index
+        }
       })
       if (deferredRebuild) {
         dirtyPaths.add(file.path)
@@ -1745,6 +2018,10 @@ export const useStore = create<VersoState>((set, get) => {
       // edit would otherwise re-flush its pre-rewrite text ~600ms from now and
       // silently undo the link rewrite on disk.
       await flushAll()
+      // The link rewrite below sweeps every note's text; one that hasn't streamed
+      // in yet would keep pointing at the old name.
+      await whenHydrated()
+      await flushAll()
       const created = await window.verso.renameNote(oldPath, newPath)
       if (!created) {
         set({ saveError: `Couldn't rename "${basename(oldPath)}" — "${basename(newPath)}" already exists?` })
@@ -1752,6 +2029,8 @@ export const useStore = create<VersoState>((set, get) => {
       }
       dropFromScanCache(oldPath)
       dropFromSearchCache(oldPath)
+      dropFromTodoCache(oldPath)
+      dropFromSimilarCache(oldPath)
 
       try {
         // Snapshot AFTER the awaits above so keystrokes typed meanwhile are included.
@@ -1807,7 +2086,7 @@ export const useStore = create<VersoState>((set, get) => {
             parsed,
             // A rename rewrites links across arbitrarily many referrers.
             parsedChanges: changed(null),
-            files,
+            ...filesState(files),
             index: buildIndex(parsed, texts),
             activePath: s.activePath === oldPath ? newPath : s.activePath,
             sidePanes: s.sidePanes.map((sp) => (sp.path === oldPath ? { ...sp, path: newPath } : sp)),
@@ -1828,7 +2107,10 @@ export const useStore = create<VersoState>((set, get) => {
               }
               return n
             })
-            if (hit) await window.verso.writeCanvas(c.path, { ...doc, nodes })
+            if (hit) {
+              const r = await window.verso.writeCanvas(c.path, { ...doc, nodes })
+              if (!r.ok) set({ saveError: `Couldn't update ${c.path}: ${r.error}` })
+            }
           })
         )
       } catch (e) {
@@ -1849,6 +2131,7 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     deleteNote: async (path) => {
+      if (pending.delete(path)) syncDirty() // never flush a buffer back over the deletion
       const ok = await window.verso.deleteNote(path)
       if (!ok) {
         set({ saveError: `Couldn't delete ${path}` })

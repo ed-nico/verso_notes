@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useSectionOpen } from './RightSection'
 import { useStore } from '../store'
+import { useThrottled } from '../lib/useThrottled'
 import { similarNotes } from '../lib/similar'
 import { basename, dirname, stripMd } from '../lib/links'
 import { hoverLink, unhoverLink } from './LinkPreview'
@@ -19,20 +20,25 @@ export function SimilarNotes({ path }: { path: string }): React.JSX.Element | nu
   const openInSidePane = useStore((s) => s.openInSidePane)
   const [open, toggle] = useSectionOpen('similar', true)
 
+  // tf-idf over the whole vault: refresh at most every few seconds while typing,
+  // reset immediately on note switch, and skip while the section is folded shut.
+  const slowIndex = useThrottled(index, 5000, path)
   const hits = useMemo(() => {
+    if (!open) return []
     const texts = useStore.getState().texts
     return similarNotes(path, texts, 5)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, index])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- slowIndex is the refresh signal; texts is mutated in place
+  }, [path, slowIndex, open])
 
-  if (!hits.length) return null
+  // Folded, nothing is computed — so the header stays (with no count) to reopen it.
+  if (open && !hits.length) return null
 
   return (
     <div className="similar">
       <button className="rightbar-section-head" onClick={toggle}>
         <ChevronRight className={'rightbar-caret' + (open ? ' open' : '')} />
         Similar notes
-        <span className="rightbar-section-count">{hits.length}</span>
+        {open && <span className="rightbar-section-count">{hits.length}</span>}
       </button>
       {open && (
         <div className="similar-list">
