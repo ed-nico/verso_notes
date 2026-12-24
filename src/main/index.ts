@@ -22,6 +22,8 @@ import {
   renameCanvas,
   writeBases,
   writeCanvas,
+  readHighlights,
+  writeHighlights,
   MEDIA_EXTS,
   readNote,
   readNotes,
@@ -29,9 +31,7 @@ import {
   saveParseCache,
   flushParseCacheNow,
   readUserDictionary,
-  readTendIgnore,
   renameNote,
-  writeTendIgnore,
   resolveAsset,
   revealNote,
   saveAsset,
@@ -123,17 +123,18 @@ function createWindow(): void {
     minHeight: 480,
     show: false,
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#1a1a1e',
+    backgroundColor: '#1e1c19',
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      // Chromium's spellchecker is only enabled on macOS, where it uses the OS-native
-      // (offline) checker. On Linux/Windows Chromium silently downloads its Hunspell
-      // dictionaries from a Google CDN — Verso's own bundled nspell pipeline already
-      // covers spellcheck there, so keep the app fully offline instead.
-      spellcheck: process.platform === 'darwin'
+      // Chromium's spellchecker is OFF everywhere. Verso's own nspell pipeline
+      // (lib/spell + SpellLayer) covers every platform; on macOS the two used to run
+      // side by side — two sets of squiggles in the field being edited, and a native
+      // suggestion menu competing with Verso's. (Elsewhere Chromium would also
+      // download Hunspell dictionaries from a Google CDN.)
+      spellcheck: false
     }
   })
 
@@ -209,31 +210,14 @@ function createWindow(): void {
     e.preventDefault()
   })
 
-  // Native right-click menu for editable fields: spellcheck suggestions + edit actions.
-  // Electron underlines misspellings automatically but surfaces fixes only via a menu we
-  // build here. Restricted to editable targets (and misspellings) so it never collides with
-  // the renderer's own context menus (e.g. the sidebar's right-click).
+  // Native right-click menu: cut/copy/paste in editable fields, and Copy whenever
+  // rendered text is highlighted anywhere in the app (notes, backlinks, queries,
+  // embeds, todos). Custom renderer context menus call `e.preventDefault()` on the
+  // DOM event so they never collide with this fallback.
   mainWindow.webContents.on('context-menu', (_e, params) => {
     const wc = mainWindow?.webContents
-    if (!wc || !(params.isEditable || params.misspelledWord)) return
+    if (!wc) return
     const items: MenuItemConstructorOptions[] = []
-
-    if (params.misspelledWord) {
-      for (const suggestion of params.dictionarySuggestions) {
-        items.push({ label: suggestion, click: () => wc.replaceMisspelling(suggestion) })
-      }
-      if (params.dictionarySuggestions.length === 0) {
-        items.push({ label: 'No suggestions', enabled: false })
-      }
-      items.push(
-        { type: 'separator' },
-        {
-          label: 'Add to Dictionary',
-          click: () => wc.session.addWordToSpellCheckerDictionary(params.misspelledWord)
-        },
-        { type: 'separator' }
-      )
-    }
 
     if (params.isEditable) {
       items.push(
@@ -243,6 +227,8 @@ function createWindow(): void {
         { type: 'separator' },
         { role: 'selectAll' }
       )
+    } else if (params.selectionText.trim().length > 0 || params.editFlags.canCopy) {
+      items.push({ role: 'copy', enabled: true })
     }
 
     if (items.length) Menu.buildFromTemplate(items).popup({ window: mainWindow! })
@@ -274,7 +260,11 @@ function isPrivateHostname(hostname: string): boolean {
       a === 10 || // private
       (a === 172 && b >= 16 && b <= 31) || // private
       (a === 192 && b === 168) || // private
-      (a === 169 && b === 254) // link-local
+      (a === 169 && b === 254) || // link-local (incl. cloud metadata 169.254.169.254)
+      (a === 100 && b >= 64 && b <= 127) || // CGNAT — Tailscale and carrier NAT peers
+      (a === 192 && b === 0 && (c === 0 || c === 2)) || // IETF protocol / TEST-NET-1
+      (a === 198 && (b === 18 || b === 19)) || // benchmarking
+      a >= 224 // multicast + reserved
     )
   }
   const v4 = checkV4(h)
@@ -285,6 +275,8 @@ function isPrivateHostname(hostname: string): boolean {
     if (h === '::1' || h === '::') return true // loopback / unspecified
     if (h.startsWith('fc') || h.startsWith('fd')) return true // fc00::/7 unique-local
     if (/^fe[89ab]/.test(h)) return true // fe80::/10 link-local
+    if (h.startsWith('ff')) return true // multicast
+    if (h.startsWith('64:ff9b:')) return true // NAT64 — wraps an IPv4, possibly private
     const mapped = h.match(/^::ffff:(.+)$/) // v4-mapped, e.g. ::ffff:127.0.0.1
     if (mapped) return checkV4(mapped[1]) ?? true
     return false
@@ -463,6 +455,11 @@ function registerIpc(): void {
   )
   // Canvases trash with the same path-guarded primitive as notes (not note-specific).
   ipcMain.handle('canvas:delete', async (_e, p: string) => (isStr(p) ? deleteNote(p) : false))
+  ipcMain.handle('highlights:read', async (_e, p: string) => (isStr(p) ? readHighlights(p) : null))
+  ipcMain.handle('highlights:write', async (_e, p: string, json: string): Promise<WriteResult> => {
+    if (!isStr(p) || !isStr(json)) return badArgs
+    return writeHighlights(p, json)
+  })
 
   ipcMain.handle('bases:read', async () => readBases())
   ipcMain.handle('bases:write', async (_e, data): Promise<WriteResult> => {
@@ -621,11 +618,12 @@ function registerIpc(): void {
     addIgnoreWord(word)
     await addUserDictionaryWord(word)
   })
+  ipcMain.on('app:window-bg', (_e, hex: unknown) => {
+    if (typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex) && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(hex)
+    }
+  })
 
-  ipcMain.handle('tend:read-ignore', () => readTendIgnore())
-  ipcMain.handle('tend:write-ignore', (_e, folders: unknown) =>
-    writeTendIgnore(Array.isArray(folders) ? folders.filter(isStr) : [])
-  )
 }
 
 /** Apply a CSP: permissive in dev (Vite needs inline/eval/ws), strict in production.
@@ -659,6 +657,17 @@ function applyCsp(): void {
     cb(permission === 'fullscreen')
   })
 
+  // Block any subframe (embedded YouTube/Vimeo/Loom players, sandboxed frames with
+  // opaque `null` origins) from requesting `verso://` vault assets.
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['verso://*/*'] }, (details, cb) => {
+    const mainFrame = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.mainFrame : null
+    if (details.frame && mainFrame && details.frame !== mainFrame) {
+      cb({ cancel: true })
+      return
+    }
+    cb({})
+  })
+
   session.defaultSession.webRequest.onHeadersReceived((details, cb) => {
     if (!isAppUrl(details.url)) {
       cb({})
@@ -684,6 +693,12 @@ function applyCsp(): void {
 }
 
 /** Serve workspace files to the renderer via verso://asset/<relative-path>. */
+function isAppOrigin(origin: string): boolean {
+  if (origin === 'null' || origin === 'file://') return true
+  const dev = process.env['ELECTRON_RENDERER_URL']
+  return !!dev && origin === new URL(dev).origin
+}
+
 function registerAssetProtocol(): void {
   protocol.handle('verso', async (request) => {
     try {
@@ -702,7 +717,11 @@ function registerAssetProtocol(): void {
       // The renderer's origin isn't verso://, so cors-mode fetch() consumers
       // (pdf.js) need an explicit allow header; element loads ignore it.
       const headers = new Headers(res.headers)
-      headers.set('Access-Control-Allow-Origin', '*')
+      // …but only for the app's OWN page (packaged: file:// sends "null"; dev: the
+      // electron-vite server). `*` let any embedded third-party frame (a video
+      // player, a pasted link's iframe) read the user's vault files.
+      const origin = request.headers.get('origin')
+      if (origin && isAppOrigin(origin)) headers.set('Access-Control-Allow-Origin', origin)
       return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
     } catch {
       return new Response('Bad request', { status: 400 })
@@ -724,6 +743,18 @@ app
     })
   })
   .catch((e) => console.error('[main] startup failed:', e))
+
+// The debounced parse-cache write is async; a bare `void` call lost the race with
+// process exit. Hold the quit once, until the write lands.
+let cacheFlushedForQuit = false
+app.on('will-quit', (e) => {
+  if (cacheFlushedForQuit) return
+  e.preventDefault()
+  cacheFlushedForQuit = true
+  void flushParseCacheNow()
+    .catch(() => undefined)
+    .finally(() => app.quit())
+})
 
 app.on('window-all-closed', () => {
   closeWatcher()

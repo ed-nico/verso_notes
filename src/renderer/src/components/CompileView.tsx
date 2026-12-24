@@ -3,6 +3,7 @@ import { useStore } from '../store'
 import { compileNote, joinSections } from '../lib/compile'
 import { basename, dirname } from '../lib/links'
 import { noteStats } from '../lib/stats'
+import { copyRichText } from '../lib/richText'
 import { renderInline } from './InlineMarkdown'
 
 /** Lightweight read-only markdown rendering for the compiled document. */
@@ -23,7 +24,7 @@ function MdPreview({ md, opts }: { md: string; opts: Parameters<typeof renderInl
         if (inFence)
           return (
             <div key={i} className="compile-code">
-              {l || ' '}
+              {l || '\u00a0'}
             </div>
           )
         const h = l.match(/^(#{1,6})\s+(.*)/)
@@ -45,17 +46,21 @@ function MdPreview({ md, opts }: { md: string; opts: Parameters<typeof renderInl
 }
 
 /** Compile mode: assemble the hub note + the notes it links (recursively) into
- *  one linear document — preview it, copy it, or save it back as a note. */
+ *  one linear document — preview it, copy as Markdown or Rich Text, export PDF, or save as a note. */
 export function CompileView({ path, onClose }: { path: string; onClose: () => void }): React.JSX.Element {
   const files = useStore((s) => s.files)
   const textsTick = useStore((s) => s.textsTick)
   const index = useStore((s) => s.index)
+  const fileResolver = useStore((s) => s.fileResolver)
+  void fileResolver
+  const resolveLink = useStore((s) => s.resolveLink)
   const navigate = useStore((s) => s.navigate)
 
   const [depth, setDepth] = useState(2)
   const [flatten, setFlatten] = useState(false)
   const [excluded, setExcluded] = useState<Set<string>>(() => new Set())
   const [copied, setCopied] = useState(false)
+  const [copiedRich, setCopiedRich] = useState(false)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -67,18 +72,18 @@ export function CompileView({ path, onClose }: { path: string; onClose: () => vo
 
   const sections = useMemo(() => {
     const { texts, parsed } = useStore.getState()
-    return compileNote(path, texts, parsed, (raw) => index.resolvePath(raw), {
+    return compileNote(path, texts, parsed, (raw) => resolveLink(raw), {
       maxDepth: depth,
       flattenLinks: flatten
     })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, depth, flatten, index, textsTick])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- textsTick + index + fileResolver cover vault edits
+  }, [path, depth, flatten, index, fileResolver, textsTick])
 
   const markdown = useMemo(() => joinSections(sections, excluded), [sections, excluded])
   const stats = useMemo(() => noteStats(markdown), [markdown])
 
   const inlineOpts: Parameters<typeof renderInline>[1] = {
-    isResolved: (raw) => index.resolvePath(raw) !== null,
+    isResolved: (raw) => resolveLink(raw) !== null,
     onNavigate: (raw, newTab) => {
       onClose()
       void navigate(raw, newTab)
@@ -99,6 +104,25 @@ export function CompileView({ path, onClose }: { path: string; onClose: () => vo
     setTimeout(() => setCopied(false), 1500)
   }
 
+  const copyRich = async (): Promise<void> => {
+    await copyRichText(markdown)
+    setCopiedRich(true)
+    setTimeout(() => setCopiedRich(false), 1500)
+  }
+
+  const hubName = files.find((f) => f.path === path)?.name ?? basename(path)
+
+  const exportCompiledPdf = async (): Promise<void> => {
+    const root = document.documentElement
+    root.dataset.printingCompile = '1'
+    try {
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+      await window.verso.exportPdf(`${hubName} (compiled)`)
+    } finally {
+      delete root.dataset.printingCompile
+    }
+  }
+
   const saveAsNote = async (): Promise<void> => {
     const s = useStore.getState()
     const dir = dirname(path)
@@ -116,11 +140,15 @@ export function CompileView({ path, onClose }: { path: string; onClose: () => vo
     }
   }
 
-  const hubName = files.find((f) => f.path === path)?.name ?? basename(path)
-
   return (
     <div className="modal-overlay" onMouseDown={onClose}>
-      <div className="modal compile-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className="modal compile-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Compile ${hubName}`}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-head">
           <span>Compile — {hubName}</span>
           <button className="icon-btn" onClick={onClose} title="Close">
@@ -169,6 +197,12 @@ export function CompileView({ path, onClose }: { path: string; onClose: () => vo
           </span>
           <button className="btn ghost" onClick={() => void copy()}>
             {copied ? 'Copied ✓' : 'Copy Markdown'}
+          </button>
+          <button className="btn ghost" onClick={() => void copyRich()}>
+            {copiedRich ? 'Copied ✓' : 'Copy Rich Text'}
+          </button>
+          <button className="btn ghost" onClick={() => void exportCompiledPdf()}>
+            ⤓ Export PDF…
           </button>
           <button className="btn" onClick={() => void saveAsNote()}>
             Save as note

@@ -570,3 +570,28 @@ describe('follow:', () => {
     expect(names(idx, 'follow:parent scope:notes', 'A.md')).toEqual([])
   })
 })
+
+describe('notePrefilter', () => {
+  it('passes notes that could match and rejects ones that cannot', async () => {
+    const { notePrefilter, parseQuery } = await import('./query')
+    const note = (tags: string[], links: string[], fm: Record<string, unknown> = {}) => ({
+      tags,
+      links: links.map((raw) => ({ raw })),
+      frontmatter: fm
+    })
+    const tag = notePrefilter(parseQuery('#project'))
+    expect(tag(note(['project/alpha'], []), '')).toBe(true)
+    expect(tag(note(['idea'], []), '')).toBe(false)
+    const or = notePrefilter(parseQuery('#a OR [[Page]]'))
+    expect(or(note([], ['Page']), '')).toBe(true)
+    expect(or(note([], ['Other']), '')).toBe(false)
+    const word = notePrefilter(parseQuery('banana prop:Status'))
+    expect(word(note([], [], { status: 'x' }), 'A Banana split')).toBe(true)
+    expect(word(note([], [], {}), 'A Banana split')).toBe(false)
+    // Negated-only groups require nothing, so everything passes.
+    expect(notePrefilter(parseQuery('-#a'))(note([], []), '')).toBe(true)
+    // Title-only term match and #heading / ^block wikilink targets pass prefilter
+    expect(notePrefilter(parseQuery('meeting'))({ ...note([], []), name: 'Weekly Meeting' }, '')).toBe(true)
+    expect(notePrefilter(parseQuery('[[Target]]'))(note([], ['Target#section']), '')).toBe(true)
+  })
+})

@@ -149,16 +149,16 @@ export interface VersoApi {
   renameCanvas: (oldPath: string, newPath: string) => Promise<CanvasMeta | null>
   /** Send a canvas file to the OS trash (recoverable). */
   deleteCanvas: (path: string) => Promise<boolean>
+  /** Read a PDF's highlight sidecar (`<file>.pdf.hl.json`) as raw JSON text, or null. */
+  readHighlights: (pdfPath: string) => Promise<string | null>
+  /** Write a PDF's highlight sidecar. Its own channel: the note channels accept `.md` only. */
+  writeHighlights: (pdfPath: string, json: string) => Promise<WriteResult>
   /** Read saved Bases from the workspace (`.verso/bases.json`), or null if none. */
   readBases: () => Promise<unknown>
   /** Write saved Bases into the workspace (`.verso/bases.json`). */
   writeBases: (data: unknown) => Promise<WriteResult>
   /** Read the vault's custom stylesheet (`.verso/custom.css`), or null if missing / no workspace. */
   readCustomCss: () => Promise<string | null>
-  /** Folders Tend should not look in (`.verso/tend.json`). Per-vault, so the
-   *  choice travels with the notes rather than living on one machine. */
-  readTendIgnore: () => Promise<string[]>
-  writeTendIgnore: (folders: string[]) => Promise<WriteResult>
   getLastWorkspace: () => Promise<string | null>
   /** All vaults the user has opened, most-recent first (for the sidebar switcher). */
   getWorkspaces: () => Promise<string[]>
@@ -188,4 +188,6 @@ export interface VersoApi {
   onFlushRequest: (cb: () => void) => () => void
   /** Renderer signals main that the pre-close flush finished (window may close). */
   flushDone: () => void
+  /** Sync Electron's native window backing colour with the active theme desk. */
+  setWindowBg?: (hex: string) => void
 }

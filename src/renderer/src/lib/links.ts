@@ -122,6 +122,22 @@ export function makeResolver(allPaths: string[]): LinkResolver {
   }
 }
 
+/** Split a wikilink's inner content (`target|alias` or table-escaped `target\|alias`)
+ *  into its link part, optional alias part, and whether the pipe was backslash-escaped. */
+export function splitWikiLink(inner: string): {
+  linkPart: string
+  alias?: string
+  escapedPipe: boolean
+} {
+  const escapedIdx = inner.indexOf('\\|')
+  const plainIdx = inner.indexOf('|')
+  if (plainIdx === -1) return { linkPart: inner, escapedPipe: false }
+  const escapedPipe = escapedIdx !== -1 && escapedIdx + 1 === plainIdx
+  const linkPart = inner.slice(0, escapedPipe ? escapedIdx : plainIdx)
+  const rawAlias = inner.slice(plainIdx + 1)
+  return { linkPart, alias: rawAlias.trim() || undefined, escapedPipe }
+}
+
 /** Suggest a path for a new note created from an unresolved link. */
 export function pathForNewNote(raw: string): string {
   const { page } = parseTarget(raw)
@@ -131,9 +147,9 @@ export function pathForNewNote(raw: string): string {
 /**
  * Rewrite every wikilink in `text` that resolves to `oldPath` so it points at
  * `newPath`, preserving each link's style (bare basename vs full path), its
- * heading/block suffix, and its alias. `allPaths` is the file set *before* the
- * rename, used to resolve the original links. Links inside code (fenced blocks
- * and inline spans) are left untouched — they aren't real links.
+ * heading/block suffix, and its alias (including `\|` table pipe escaping).
+ * `allPaths` is the file set *before* the rename, used to resolve the original
+ * links. Links inside code (fenced blocks and inline spans) are left untouched.
  */
 export function rewriteLinks(
   text: string,
@@ -149,9 +165,12 @@ export function rewriteLinks(
   const skip = codeRanges(text)
   return text.replace(/\[\[([^\]\n]+?)\]\]/g, (whole, inner: string, offset: number) => {
     if (inRanges(offset, skip)) return whole
-    const pipe = inner.indexOf('|')
-    const linkpart = pipe === -1 ? inner : inner.slice(0, pipe)
-    const aliaspart = pipe === -1 ? '' : inner.slice(pipe) // includes leading '|'
+    const escapedIdx = inner.indexOf('\\|')
+    const plainIdx = inner.indexOf('|')
+    const escapedPipe = plainIdx !== -1 && escapedIdx !== -1 && escapedIdx + 1 === plainIdx
+    const linkpart = plainIdx === -1 ? inner : inner.slice(0, escapedPipe ? escapedIdx : plainIdx)
+    const aliaspart =
+      plainIdx === -1 ? '' : (escapedPipe ? '\\|' : '|') + inner.slice(plainIdx + 1)
     const sep = linkpart.search(/[#^]/)
     const page = (sep === -1 ? linkpart : linkpart.slice(0, sep)).trim()
     const suffix = sep === -1 ? '' : linkpart.slice(sep)

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  templateBody,
   buildSupertagIndex,
   fieldsForNote,
   fieldsToFrontmatter,
@@ -86,6 +87,22 @@ describe('fieldsToFrontmatter', () => {
       ])
     ).toEqual({ role: 'text', status: { type: 'select', options: ['a', 'b'] } })
   })
+
+  it('round-trips select option colors and link target supertags', () => {
+    const idx = indexFrom({
+      'Tags/Deal.md':
+        '---\nfields:\n  stage: { type: select, options: [lead, won], colors: { lead: blue, won: green } }\n  company: { type: link, target: Company }\n---\n'
+    })
+    const fields = idx.get('deal')?.fields ?? []
+    expect(fields).toEqual([
+      { name: 'stage', type: 'select', options: ['lead', 'won'], colors: { lead: 'blue', won: 'green' } },
+      { name: 'company', type: 'link', target: 'Company' }
+    ])
+    expect(fieldsToFrontmatter(fields)).toEqual({
+      stage: { type: 'select', options: ['lead', 'won'], colors: { lead: 'blue', won: 'green' } },
+      company: { type: 'link', target: 'Company' }
+    })
+  })
 })
 
 describe('supertag definition notes', () => {
@@ -115,5 +132,17 @@ describe('supertag definition notes', () => {
     expect(st).toHaveLength(1)
     expect(st[0].tag).toBe('person')
     expect(st[0].fields).toEqual([])
+  })
+})
+
+describe('templateBody', () => {
+  it('drops the definition\'s own title heading and trims', () => {
+    expect(templateBody('# Person\n\n## Contact\n- [ ] \n\n', 'person')).toBe('## Contact\n- [ ] ')
+  })
+  it('keeps a heading that is not the tag name', () => {
+    expect(templateBody('# Overview\nhi', 'Person')).toBe('# Overview\nhi')
+  })
+  it('is empty for an empty body', () => {
+    expect(templateBody('\n', 'Person')).toBe('')
   })
 })

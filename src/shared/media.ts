@@ -3,7 +3,7 @@
  *
  * This knowledge used to live in three places that drifted apart: the main
  * process's watcher/protocol allow-list, `vault.ts`'s "this link is an asset
- * embed, not a phantom note" filter, and `tend.ts`'s copy of the same filter
+ * embed, not a phantom note" filter
  * (whose comment even said it mirrored vault.ts). Adding a format now means
  * editing exactly one array.
  */

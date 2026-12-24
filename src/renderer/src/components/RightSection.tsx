@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 
 /**
  * Open/closed state for a right-panel section, remembered across note switches
@@ -49,7 +50,7 @@ export function RightSection({
   return (
     <div className={'rightbar-section' + (open ? '' : ' closed')}>
       <button className="rightbar-section-head" onClick={toggle} aria-expanded={open}>
-        <span className="rightbar-caret">{open ? '▾' : '▸'}</span>
+        <ChevronRight className={'rightbar-caret' + (open ? ' open' : '')} />
         {title}
         {count !== undefined && <span className="rightbar-section-count">{count}</span>}
       </button>

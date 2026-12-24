@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { newBase, normalizeBases, passesFilter, type Filter } from './bases'
+import { LAYOUTS, addView, newBase, normalizeBases, passesFilter, patchBase, removeView, selectView, type Filter } from './bases'
 
 const f = (op: Filter['op'], value = '', key = 'k'): Filter => ({ key, op, value })
 
@@ -103,5 +103,63 @@ describe('passesFilter ordered ops with empty filter value', () => {
     expect(passesFilter(5, { key: 'rating', op: '>', value: '' })).toBe(false)
     expect(passesFilter(5, { key: 'rating', op: '<', value: '' })).toBe(false)
     expect(passesFilter(5, { key: 'rating', op: '>=', value: '' })).toBe(false)
+  })
+})
+
+
+describe('base views', () => {
+  it('first add keeps the current setup as view 1 and switches to the new one', () => {
+    const b = { ...newBase('Films'), layout: 'table' as const, groupKey: 'Year' }
+    const v = addView(b, 'board')
+    expect(v.views?.map((x) => [x.name, x.layout])).toEqual([
+      ['Table', 'table'],
+      ['Board', 'board']
+    ])
+    expect(v.activeView).toBe(1)
+    expect(v.layout).toBe('board')
+  })
+  it('patches view keys into the active view only', () => {
+    const v = patchBase(addView(newBase('x'), 'board'), { groupKey: 'Status' })
+    expect(v.views?.[1].groupKey).toBe('Status')
+    expect(v.views?.[0].groupKey).toBe('')
+    expect(selectView(v, 0).groupKey).toBe('')
+    expect(selectView(v, 1).groupKey).toBe('Status')
+  })
+  it('removing down to one view drops the tabs but keeps that view', () => {
+    const two = addView(newBase('x'), 'calendar')
+    const one = removeView(two, 0)
+    expect(one.views).toBeUndefined()
+    expect(one.layout).toBe('calendar')
+  })
+  it('normalize mirrors the active view onto the top level', () => {
+    const two = addView(newBase('x'), 'gallery')
+    const [n] = normalizeBases([{ ...two, layout: 'table', activeView: 1 }])
+    expect(n.layout).toBe('gallery')
+  })
+  it('persists calendar span and chart settings independently per view tab', () => {
+    expect(LAYOUTS).toContain('chart')
+    let b = patchBase(
+      { ...newBase('Books'), layout: 'calendar' },
+      { dateKey: 'Started', endDateKey: 'Ended', calOngoingToday: true }
+    )
+    b = addView(b, 'chart')
+    b = patchBase(b, {
+      chartKind: 'hbar',
+      chartX: 'Author',
+      chartAgg: 'sum',
+      chartY: 'Pages'
+    })
+    const calTab = selectView(b, 0)
+    expect(calTab.layout).toBe('calendar')
+    expect(calTab.dateKey).toBe('Started')
+    expect(calTab.endDateKey).toBe('Ended')
+    expect(calTab.calOngoingToday).toBe(true)
+
+    const chartTab = selectView(b, 1)
+    expect(chartTab.layout).toBe('chart')
+    expect(chartTab.chartKind).toBe('hbar')
+    expect(chartTab.chartX).toBe('Author')
+    expect(chartTab.chartAgg).toBe('sum')
+    expect(chartTab.chartY).toBe('Pages')
   })
 })

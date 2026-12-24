@@ -168,7 +168,13 @@ export function QueryBuilder({
 
   return (
     <div className="modal-overlay" onMouseDown={onCancel}>
-      <div className="modal qb-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className="modal qb-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={initial.trim() ? 'Edit query' : 'New query'}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-head">
           <span>{initial.trim() ? 'Edit query' : 'New query'}</span>
           <button className="icon-btn" onClick={onCancel} title="Close">
@@ -398,7 +404,7 @@ export function QueryBuilder({
         </div>
 
         <div className="qb-foot">
-          <button className="btn" onClick={onCancel}>
+          <button className="btn ghost" onClick={onCancel}>
             Cancel
           </button>
           <button className="btn primary" disabled={!query.trim()} onClick={() => onApply(query.trim())}>

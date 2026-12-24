@@ -30,10 +30,16 @@ const JournalDay = memo(
   }): React.JSX.Element {
     const path = dailyPath(iso)
     const openNote = useStore((s) => s.openNote)
-    const ensureDailyNote = useStore((s) => s.ensureDailyNote)
     const primeDailyNote = useStore((s) => s.primeDailyNote)
-    const exists = useStore((s) => s.files.some((f) => f.path === path))
+    const exists = useStore((s) => s.fileSet.has(path))
+    const primed = useStore((s) => s.texts[path] !== undefined)
     const isToday = iso === today
+    // A PAST day with nothing written is a one-line row, not an editor: mounting a
+    // full BlockEditor per skipped day was most of the feed's cost. "Write" primes
+    // that day's template (dated for that day) and only then mounts the editor.
+    const [writing, setWriting] = useState(false)
+    const blank = !isToday && !exists && !primed && !writing
+    const hasTasks = overdueItems.length > 0 || scheduled.length > 0
 
     // Show today's entry seeded from the Journal template — WITHOUT writing it.
     // Creating it just because the feed was rendered is what let a second device
@@ -43,25 +49,42 @@ const JournalDay = memo(
       if (isToday && !exists) void primeDailyNote(iso)
     }, [isToday, exists, iso, primeDailyNote])
 
+    const openDayPage = (): void => {
+      void primeDailyNote(iso).then(() => openNote(path))
+    }
+
     return (
-      <section className="journal-day">
-        <div
-          className="journal-date"
-          role="link"
-          tabIndex={0}
-          onClick={() => void ensureDailyNote(iso).then(openNote)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              void ensureDailyNote(iso).then(openNote)
-            }
-          }}
-        >
-          {formatLong(iso)}
-          {isToday && <span className="journal-today-chip">Today</span>}
+      <section className={'journal-day' + (blank && !hasTasks ? ' blank' : '')}>
+        <div className="journal-day-head">
+          <div
+            className="journal-date"
+            role="link"
+            tabIndex={0}
+            onClick={openDayPage}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                openDayPage()
+              }
+            }}
+          >
+            {formatLong(iso)}
+            {isToday && <span className="journal-today-chip">Today</span>}
+          </div>
+          {blank && (
+            <button
+              className="journal-blank"
+              onClick={() => {
+                setWriting(true)
+                void primeDailyNote(iso)
+              }}
+            >
+              Nothing written — write
+            </button>
+          )}
         </div>
 
-        {(overdueItems.length > 0 || scheduled.length > 0) && (
+        {hasTasks && (
           <div className="journal-scheduled">
             {overdueItems.map((t) => (
               <div className="todo-wrap overdue" key={t.id}>
@@ -75,7 +98,7 @@ const JournalDay = memo(
           </div>
         )}
 
-        <BlockEditor key={path} path={path} toolbar="none" />
+        {!blank && <BlockEditor key={path} path={path} toolbar="none" autoFocus={writing} />}
       </section>
     )
   },

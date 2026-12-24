@@ -4,6 +4,7 @@ import { escapeRegExp } from '../lib/md'
 import { childrenRange, type Block } from '../lib/blocks'
 import type { FindMatch } from './BlockRow'
 import type { PendingCaret } from './caret'
+import { isComposing } from '../lib/ime'
 
 /** All case-insensitive occurrences of `q` across the blocks, in document order. */
 export function findMatchesIn(blocks: Block[], q: string): FindMatch[] {
@@ -180,6 +181,7 @@ export function useFindReplace(opts: {
 
   const onFindKeyDown = (e: React.KeyboardEvent): void => {
     e.stopPropagation() // keep ⌘Z/⌘A etc. from reaching the outliner while typing here
+    if (isComposing(e)) return
     const mod = e.metaKey || e.ctrlKey
     if (e.key === 'Escape') {
       e.preventDefault()

@@ -52,9 +52,9 @@ export function ContextMenu({
     }
   }
 
-  // Keep the menu within the viewport.
-  const left = Math.min(x, window.innerWidth - 200)
-  const top = Math.min(y, window.innerHeight - items.length * 32 - 12)
+  // Keep the menu within the viewport (clamping both bottom/right and top/left).
+  const left = Math.max(8, Math.min(x, window.innerWidth - 208))
+  const top = Math.max(8, Math.min(y, window.innerHeight - items.length * 32 - 12))
 
   return (
     <div

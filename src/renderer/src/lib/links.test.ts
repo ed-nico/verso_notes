@@ -107,6 +107,11 @@ describe('rewriteLinks', () => {
     const text = '[[Old]]\n```\n[[Old]] never closed'
     expect(rewriteLinks(text, 'Old.md', 'New.md', ['Old.md'])).toBe('[[New]]\n```\n[[Old]] never closed')
   })
+
+  it('preserves escaped pipe \\| inside Markdown tables when rewriting links', () => {
+    const tableRow = '| [[Old\\|Label]] | cell |'
+    expect(rewriteLinks(tableRow, 'Old.md', 'New.md', ['Old.md'])).toBe('| [[New\\|Label]] | cell |')
+  })
 })
 
 describe('makeResolver', () => {

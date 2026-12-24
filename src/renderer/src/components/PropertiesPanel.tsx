@@ -2,12 +2,13 @@ import { useMemo, useState } from 'react'
 import { useStore } from '../store'
 import { getFrontmatter, isSystemProp } from '../lib/frontmatter'
 import { assetUrl } from '../lib/assets'
+import { noteCoverOf, useHeroCoverHidden } from './NoteHeader'
 import { openLinkTarget } from '../lib/openLink'
 import { parseLooseDate } from '../lib/dates'
-import { resolveTarget } from '../lib/links'
 import { ContextMenu } from './ContextMenu'
 import { renderInline } from './InlineMarkdown'
 import { SelectChip } from './SelectChip'
+import { LinkListEditor, LinkPicker } from './LinkPicker'
 import { propSchemasFor, withOptions } from '../lib/propSchema'
 import {
   OPTION_COLORS,
@@ -26,7 +27,7 @@ import {
   type FieldType
 } from '../lib/supertags'
 
-export type PropType = 'text' | 'number' | 'date' | 'checkbox' | 'list' | 'select'
+export type PropType = 'text' | 'number' | 'date' | 'checkbox' | 'list' | 'select' | 'link'
 
 const PROP_TYPES: { value: PropType; label: string }[] = [
   { value: 'text', label: 'Text' },
@@ -34,7 +35,8 @@ const PROP_TYPES: { value: PropType; label: string }[] = [
   { value: 'date', label: 'Date' },
   { value: 'checkbox', label: 'Checkbox' },
   { value: 'list', label: 'List' },
-  { value: 'select', label: 'Select' }
+  { value: 'select', label: 'Select' },
+  { value: 'link', label: 'Link' }
 ]
 
 const isDateStr = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
@@ -94,19 +96,18 @@ function coerceTo(v: unknown, t: PropType): unknown {
     case 'select':
       // A single chosen string; an array collapses to its first entry.
       return Array.isArray(v) ? String(v[0] ?? '') : v === undefined || v === null ? '' : String(v)
+    case 'link': {
+      const raw = Array.isArray(v) ? String(v[0] ?? '').trim() : String(v ?? '').trim()
+      if (!raw) return ''
+      return raw.startsWith('[[') && raw.endsWith(']]') ? raw : `[[${raw}]]`
+    }
     default:
       return Array.isArray(v) ? v.join(', ') : v === undefined || v === null ? '' : String(v)
   }
 }
 
-/** A property value that points at an image (URL or local asset path). */
-function imageValue(v: unknown): string | null {
-  if (typeof v !== 'string') return null
-  return /\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(v.trim()) ? v.trim() : null
-}
-
 /** A small monochrome icon for a property's type (à la Obsidian). */
-function PropIcon({ type, name }: { type: PropType; name: string }): React.JSX.Element {
+function PropIcon({ type, name }: { type: FieldType; name: string }): React.JSX.Element {
   const kind = name.toLowerCase() === 'tags' ? 'tags' : type
   const common = {
     width: 15,
@@ -161,6 +162,22 @@ function PropIcon({ type, name }: { type: PropType; name: string }): React.JSX.E
         <svg {...common}>
           <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" />
           <path d="M6 7 L8 9 L10 7" />
+        </svg>
+      )
+    case 'link':
+      return (
+        <svg {...common}>
+          <path d="M6.5 9.5 L9.5 6.5" />
+          <path d="M5.5 7 L4 8.5 A2.1 2.1 0 0 0 7 11.5 L8.5 10" />
+          <path d="M10.5 9 L12 7.5 A2.1 2.1 0 0 0 9 4.5 L7.5 6" />
+        </svg>
+      )
+    case 'url':
+      return (
+        <svg {...common}>
+          <circle cx="8" cy="8" r="5.5" />
+          <line x1="2.6" y1="8" x2="13.4" y2="8" />
+          <path d="M8 2.5 C9.8 4.2 9.8 11.8 8 13.5 C6.2 11.8 6.2 4.2 8 2.5 Z" />
         </svg>
       )
     case 'tags':
@@ -319,6 +336,7 @@ export function ValueEditor({
   value,
   options,
   colors,
+  target,
   onCommit,
   onOpenDate,
   onOpenNote,
@@ -328,9 +346,10 @@ export function ValueEditor({
   value: unknown
   options?: string[]
   colors?: Record<string, OptionColor>
+  target?: string
   onCommit: (v: unknown) => void
   onOpenDate: (iso: string) => void
-  onOpenNote?: (name: string) => void
+  onOpenNote?: (name: string, side?: boolean) => void
   inline?: InlineOpts
 }): React.JSX.Element {
   if (type === 'select') {
@@ -364,42 +383,13 @@ export function ValueEditor({
     )
   }
   if (type === 'link') {
-    const name = typeof value === 'string' ? value.replace(/^\[\[|\]\]$/g, '') : ''
-    return (
-      <div className="prop-date">
-        <input
-          className="prop-input"
-          defaultValue={name}
-          placeholder="note name"
-          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          onBlur={(e) => onCommit(e.target.value.trim())}
-        />
-        {name && onOpenNote && (
-          <button className="prop-jump" title="Open note" onClick={() => onOpenNote(name)}>
-            ↗
-          </button>
-        )}
-      </div>
-    )
+    return <LinkPicker value={value} targetTag={target} onCommit={onCommit} onOpenNote={onOpenNote} />
   }
   if (type === 'checkbox') {
     return <input type="checkbox" checked={value === true} onChange={(e) => onCommit(e.target.checked)} />
   }
   if (type === 'list') {
-    const joined = Array.isArray(value) ? value.join(', ') : String(value ?? '')
-    const commitList = (raw: string): void =>
-      onCommit(raw.split(',').map((s) => s.trim()).filter(Boolean))
-    if (inline && WIKILINK_RE.test(joined)) {
-      return <LinkyValue display={joined} editValue={joined} onCommitText={commitList} inline={inline} />
-    }
-    return (
-      <input
-        className="prop-input"
-        defaultValue={joined}
-        placeholder="comma, separated"
-        onBlur={(e) => commitList(e.target.value)}
-      />
-    )
+    return <LinkListEditor value={value} targetTag={target} onCommit={onCommit} onOpenNote={onOpenNote} />
   }
   if (type === 'number') {
     return (
@@ -458,12 +448,14 @@ export function PropertiesPanel({ path }: { path: string }): React.JSX.Element {
   const openNote = useStore((s) => s.openNote)
   const navigate = useStore((s) => s.navigate)
   const openTag = useStore((s) => s.openTag)
-  const files = useStore((s) => s.files)
+  const resolveLink = useStore((s) => s.resolveLink)
+  const fileResolver = useStore((s) => s.fileResolver)
   const index = useStore((s) => s.index)
+  void fileResolver
+  void index
   // Lets a frontmatter value's [[wikilinks]] render as clickable chips (alias-aware).
   const inline = {
-    isResolved: (raw: string): boolean =>
-      (resolveTarget(raw, files.map((f) => f.path)) ?? index.resolvePath(raw)) !== null,
+    isResolved: (raw: string): boolean => resolveLink(raw) !== null,
     onNavigate: navigate,
     onTag: openTag
   }
@@ -513,7 +505,8 @@ export function PropertiesPanel({ path }: { path: string }): React.JSX.Element {
       !fieldNames.has(k) &&
       !isSupertagSchemaKey(path, k)
   )
-  const cover = useMemo(() => Object.keys(data).map((k) => imageValue(data[k])).find(Boolean) ?? null, [data])
+  const heroHidden = useHeroCoverHidden()
+  const cover = useMemo(() => noteCoverOf(data), [data])
 
   // Most types are inferred from the value, but some (e.g. an empty Date) can't be —
   // so an explicitly chosen type is remembered in a hidden `_types` map.
@@ -602,7 +595,7 @@ export function PropertiesPanel({ path }: { path: string }): React.JSX.Element {
 
   return (
     <div className="props">
-      {cover && <img className="prop-cover" src={assetUrl(cover)} alt="cover" />}
+      {cover && heroHidden && <img className="prop-cover" src={assetUrl(cover)} alt="cover" />}
 
       <div className="props-section">
         <div className="props-label">Tags</div>
@@ -653,12 +646,12 @@ export function PropertiesPanel({ path }: { path: string }): React.JSX.Element {
 
         {/* Supertag fields first — typed by the tag, so no per-row type menu / delete. */}
         {fields.map((f) => {
-          const iconType: PropType =
-            f.type === 'select' || f.type === 'link' || f.type === 'url' ? 'text' : f.type
+          const fieldColors =
+            f.type === 'select' && f.options?.length ? seedColors(f.options, f.colors ?? {}) : undefined
           return (
             <div className="prop-row is-field" key={'field:' + f.name}>
               <span className="prop-key prop-key-field" title={`${f.name} · ${f.type} — from a tag's schema`}>
-                <PropIcon type={iconType} name={f.name} />
+                <PropIcon type={f.type} name={f.name} />
                 <span className="prop-key-name">{f.name.replace(/_/g, ' ')}</span>
               </span>
               <div className="prop-val">
@@ -666,9 +659,11 @@ export function PropertiesPanel({ path }: { path: string }): React.JSX.Element {
                   type={f.type}
                   value={data[f.name]}
                   options={f.options}
+                  colors={fieldColors}
+                  target={f.target}
                   onCommit={(v) => update(f.name, v)}
                   onOpenDate={openDate}
-                  onOpenNote={(n) => void navigate(n)}
+                  onOpenNote={(n, side) => void navigate(n, side)}
                   inline={inline}
                 />
               </div>
@@ -725,7 +720,14 @@ export function PropertiesPanel({ path }: { path: string }): React.JSX.Element {
                     }
                   />
                 ) : (
-                  <ValueEditor type={t} value={data[key]} onCommit={(v) => update(key, v)} onOpenDate={openDate} inline={inline} />
+                  <ValueEditor
+                    type={t}
+                    value={data[key]}
+                    onCommit={(v) => update(key, v)}
+                    onOpenDate={openDate}
+                    onOpenNote={(n, side) => void navigate(n, side)}
+                    inline={inline}
+                  />
                 )}
               </div>
               <button className="prop-del" title="Remove" onClick={() => remove(key)}>

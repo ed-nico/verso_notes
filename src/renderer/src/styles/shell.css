@@ -13,10 +13,7 @@
      instead of re-rendering the tree (App.tsx writes it). */
   grid-template-columns: var(--sidebar-w, 260px) 1fr;
   height: 100%;
-}
-
-.app.full {
-  grid-template-columns: 1fr;
+  background: var(--bg-panel);
 }
 
 /* Zen: the document and nothing else. Collapsing the grid column (rather than
@@ -134,7 +131,8 @@ body.resizing-col {
 /* ---------- Sidebar ---------- */
 .sidebar {
   background: var(--bg-panel);
-  border-right: 1px solid var(--border);
+  /* Tint, not rule: the panel colour already separates it from the page. */
+  border-right: none;
   /* Anchors the .resize-handle pinned to its inner edge. */
   position: relative;
   display: flex;
@@ -177,21 +175,28 @@ body.resizing-col {
 }
 .vault-caret {
   margin-left: auto;
-  color: var(--text-dim);
-  font-size: 10px;
+  color: var(--text-faint);
+  font-size: 12px;
+  transition: transform 0.12s ease;
+}
+.vault-caret.open {
+  transform: rotate(180deg);
 }
 .vault-menu {
   position: absolute;
   z-index: 101;
-  top: calc(100% + 2px);
+  top: calc(100% + 4px);
   left: 0;
   min-width: 220px;
   max-width: 320px;
-  background: var(--bg-elevated);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 4px;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  animation: float-in 0.13s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .vault-backdrop {
   position: fixed;
@@ -214,12 +219,23 @@ body.resizing-col {
 }
 .vault-item-name {
   flex: 1;
+  background: none;
+  border: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
   padding: 7px 10px;
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .vault-add {
+  width: 100%;
+  background: none;
+  border: none;
+  font: inherit;
+  text-align: left;
   padding: 7px 10px;
   color: var(--text-dim);
 }
@@ -269,7 +285,13 @@ body.resizing-col {
   grid-template-columns: 1fr 1fr;
   gap: 2px;
 }
+.nav-item.nav-journal {
+  grid-column: 1 / -1;
+}
 .nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   text-align: left;
   background: transparent;
   border: none;
@@ -282,14 +304,24 @@ body.resizing-col {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.nav-item svg.lucide {
+  font-size: 14px;
+  color: var(--text-faint);
+}
 .nav-item:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
+.nav-item:hover svg.lucide {
+  color: var(--text-dim);
+}
 .nav-item.active {
-  background: var(--sel-bg);
+  background: var(--fill-strong);
+  color: var(--text);
+  font-weight: 500;
+}
+.nav-item.active svg.lucide {
   color: var(--accent);
-  font-weight: 600;
 }
 
 /* Pinned footer (Help / Settings) */
@@ -297,11 +329,14 @@ body.resizing-col {
   display: flex;
   gap: 6px;
   padding: 8px 10px;
-  border-top: 1px solid var(--border);
   -webkit-app-region: no-drag;
 }
 .footer-btn {
   flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
@@ -311,21 +346,36 @@ body.resizing-col {
   cursor: pointer;
 }
 .footer-btn:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
 
 .icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   background: transparent;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   color: var(--text-dim);
   padding: 5px 9px;
   font-size: 12px;
 }
 .icon-btn:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
+}
+.sidebar-actions .icon-btn {
+  background: var(--fill);
+}
+.sidebar-actions .icon-btn:hover {
+  background: var(--fill-strong);
+}
+.btn-caret {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-left: -2px;
 }
 .icon-btn.active {
   background: var(--sel-bg);
@@ -335,16 +385,21 @@ body.resizing-col {
 
 .search {
   margin: 0 10px 8px;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--fill);
+  border: none;
   border-radius: var(--radius-sm);
-  padding: 7px 10px;
+  padding: 7px 10px 7px 30px;
   color: var(--text);
   font-size: 13px;
   outline: none;
+  transition: background 0.12s, box-shadow 0.12s;
+}
+.search::placeholder {
+  color: var(--text-faint);
 }
 .search:focus {
-  border-color: var(--accent-dim);
+  background: var(--fill-strong);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .file-list {
@@ -371,7 +426,7 @@ body.resizing-col {
   contain-intrinsic-size: auto 27px;
 }
 .file-item:hover {
-  background: var(--bg-hover);
+  background: var(--fill);
   color: var(--text);
 }
 .file-item.active {
@@ -380,7 +435,7 @@ body.resizing-col {
   /* A spine rather than a block: it marks the row without repainting it. */
   box-shadow: inset 2px 0 0 var(--accent);
 }
-.file-item .dir {
+.file-item.dir {
   color: var(--text-faint);
 }
 
@@ -422,26 +477,41 @@ body.resizing-col {
 }
 
 /* ---------- Context menu ---------- */
+@keyframes float-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .ctx-menu {
   position: fixed;
   z-index: 100;
-  min-width: 180px;
-  background: var(--bg-elevated);
+  min-width: 184px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 4px;
-  box-shadow: var(--shadow-md);
+  border-radius: 10px;
+  padding: 5px;
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  animation: float-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .ctx-item {
-  padding: 7px 10px;
-  border-radius: 5px;
+  padding: 6px 10px;
+  border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
   color: var(--text);
+  transition: background 0.08s ease;
 }
 .ctx-item:hover,
 .ctx-item.kbd-sel {
-  background: var(--bg-hover);
+  background: var(--fill-strong);
 }
 .ctx-item.danger {
   color: var(--danger);
@@ -450,18 +520,34 @@ body.resizing-col {
   background: rgba(224, 108, 117, 0.15);
 }
 
-/* ---------- Main pane ---------- */
+/* ---------- Main pane (Inset Floating Sheet) ---------- */
 .main {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  margin: 6px 6px 6px 0;
+  height: calc(100% - 12px);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--sheet-shadow);
+  transition: margin 0.16s ease, height 0.16s ease, border-radius 0.16s ease;
+}
+
+.app.sidebar-closed .main,
+.app.zen .main {
+  margin: 0;
   height: 100%;
+  border-radius: 0;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .main-body {
   flex: 1;
   display: flex;
   overflow: hidden;
+  min-height: 0;
 }
 
 /* ---------- Tab strip ---------- */
@@ -471,19 +557,54 @@ body.resizing-col {
   -webkit-app-region: drag;
   display: flex;
   align-items: center;
-  border-bottom: 1px solid var(--border);
-  padding-left: 6px;
+  /* No rule under the bar: it shares the page's colour, so the page simply
+     starts beneath it, and .scroll-area::before fades scrolled prose softly. */
+  padding: 0 8px 0 8px;
 }
 .scroll-area {
   flex: 1;
   overflow-y: auto;
   min-width: 0;
+  position: relative;
   /* Always reserve the scrollbar's width so the centered .doc doesn't shift left/right
      when a vertical scrollbar appears or disappears (only matters with classic, space-
      taking scrollbars — e.g. "Show scroll bars: Always" or a mouse attached). */
   scrollbar-gutter: stable;
 }
 
+@keyframes scroll-veil {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Zero-layout sticky veil that appears only once scrolled, so prose melts softly
+   under the header bar instead of hard-clipping against its bottom edge. */
+.scroll-area::before {
+  content: '';
+  display: block;
+  position: sticky;
+  top: 0;
+  height: 20px;
+  margin-bottom: -20px;
+  z-index: 12;
+  pointer-events: none;
+  background: linear-gradient(to bottom, var(--bg) 12%, transparent);
+  opacity: 0;
+  animation: scroll-veil linear forwards;
+  animation-timeline: scroll(self);
+  animation-range: 0px 24px;
+}
+
+.doc > .outliner,
+.journal-day .outliner {
+  /* Hang the outliner's 16px fold gutter in the page margin, so body text lines up
+     with the title above it and only the fold chevrons sit outside the column. */
+  margin-left: -16px;
+}
 .doc {
   /* The measure, set from Settings (READING_WIDTHS). `normal` is the long-standing
      width — ~1cm wider on each side than the original 760px column — so the

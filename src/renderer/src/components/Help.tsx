@@ -48,10 +48,9 @@ const SECTIONS: Section[] = [
     rows: [
       { k: '☼ Journal', d: 'One page per day, newest first, scrolling back forever. Todos due that day surface here automatically.' },
       { k: '✓ Todos', d: 'Every - [ ] in the vault, rolled up as Overdue / Today / Upcoming. Tick it anywhere, it updates everywhere.' },
-      { k: '# Tags', d: 'Every tag with counts. Give a tag fields and it becomes a typed tag with a table of instances.' },
-      { k: '▤ Bases', d: 'Saved table/gallery views over your notes’ frontmatter — a spreadsheet layer on top of the same Markdown.' },
+      { k: '# Tags', d: 'Every tag with counts. Give a tag fields and it becomes a typed tag whose notes form a base — table, board, gallery or calendar.' },
+      { k: '▤ Bases', d: 'Saved table / board / gallery / calendar views over your notes’ frontmatter — a spreadsheet layer on top of the same Markdown.' },
       { k: '◉ Graph', d: 'The whole vault as a force-directed map. Useful for spotting clusters and orphans, not for daily work.' },
-      { k: '❧ Tend', d: 'The gardener’s report: suggested connections, near-duplicates (with a side-by-side compare), orphans, stubs, stale notes, broken links.' }
     ]
   },
   {
@@ -123,18 +122,20 @@ const SECTIONS: Section[] = [
       { k: '@2026-06-20', d: 'A due date inline. Grouped on the Todos page as Overdue / Today / Upcoming.' },
       { k: 'in a daily note', d: 'A todo with no due date is scheduled for that day — write it in today’s page and it’s today’s task.' },
       { k: '⌘Enter', d: 'Cycle a line: text → ☐ → ☑ → text. Ticking anywhere updates it everywhere.' },
-      { k: 'Show completed', d: 'Toggle on the Todos page to also list finished tasks.' }
+      { k: 'Logbook', d: 'Shelf on the Todos page that lists every completed task.' }
     ]
   },
   {
     title: 'Properties & typed tags',
     note: 'Frontmatter is a database you didn’t have to set up.',
     rows: [
-      { k: 'properties', d: 'The right panel edits a note’s YAML frontmatter — text, number, date, checkbox, list, select. Plain Markdown on disk.' },
+      { k: 'properties', d: 'The right panel edits a note’s YAML frontmatter — text, number, date, checkbox, list, select, link. Plain Markdown on disk.' },
       { k: 'Schema', d: 'Any tag’s page can take fields. Adding the first one makes it a typed tag, stored as a note under Tags/. Tags without fields cost nothing.' },
       { k: '▤ badge', d: 'Marks a tag that has a schema. Typed tags sort first on the Tags page.' },
-      { k: 'tag page', d: 'A typed tag lists every note carrying it in a table, one column per field — sortable, editable.' },
-      { k: 'Tilsa #person', d: 'Type a name then a typed tag → the name becomes an entity with its own note. The #tag is consumed; a [[link]] stays.' },
+      { k: 'tag page', d: 'A typed tag’s notes are a base: one column per field, edited in place, shown as a table, board, gallery or calendar. ＋ New makes a note already carrying the tag.' },
+      { k: 'Inherits from', d: 'A typed tag can extend others and picks up their fields (Person → Contact).' },
+      { k: 'Edit template', d: 'Whatever you write in the tag’s note under Tags/ is copied into every new note of that tag — ＋ New, an entity, or tagging an empty note.' },
+      { k: '[[Tilsa]] #person', d: 'Follow a [[link]] (or capitalized name) with a typed #tag + space → it becomes an entity with its own note, and the #tag is consumed.' },
       { k: 'click an entity', d: 'A typed entity shows a badge; click to expand and edit its fields inline. ⌘-click opens its page.' },
       { k: 'extends', d: 'In a tag note’s frontmatter, inherits a parent tag’s fields.' },
       { k: 'Remove', d: 'On a tag’s page — deletes its schema. The tag itself stays on your notes; nothing is rewritten.' }
@@ -184,8 +185,11 @@ const SECTIONS: Section[] = [
     title: 'Bases',
     note: 'Obsidian-style database views. Stored in the vault, not in a note.',
     rows: [
-      { k: '▤ Bases', d: 'Build a filtered table or gallery over your notes’ frontmatter — columns are properties.' },
-      { k: '{{base Name}}', d: 'Embed a saved base read-only in any note. Add limit:N or layout:gallery.' },
+      { k: '▤ Bases', d: 'Build a filtered view over your notes’ frontmatter — columns are properties.' },
+      { k: '＋ View', d: 'Keep several views of one base as tabs — say a Table, a Board by Status and a Calendar by Due. Filters and columns are shared; layout, grouping and sort are per view. Double-click a tab to rename it.' },
+      { k: 'Calendar', d: 'Places each note on the day its date property names. Drag a note to another day to re-date it; ＋ on a day makes a note dated then.' },
+      { k: '＋ New', d: 'Under a table, on a board column or a gallery: a new note already in the base’s folder and tag, and in that column’s value.' },
+      { k: '{{base Name}}', d: 'Embed a saved base read-only in any note. Add limit:N or layout:gallery|board|calendar.' },
       { k: 'query vs base', d: 'A query with scope:notes now does what a Base does, written inline in a note. Bases remain the click-together builder for views you want to save and reuse across notes.' }
     ]
   },
@@ -208,6 +212,20 @@ const SECTIONS: Section[] = [
     ]
   },
   {
+    title: 'Mind map',
+    note: 'Any note, drawn as a tree. Headings and bullets are the branches, and the file stays the same Markdown.',
+    rows: [
+      { k: '⌘⇧M', d: 'Switch the note you’re in between page and map. Also the branching icon in the top bar.' },
+      { k: 'Tab · ↵', d: 'Add an idea beneath the selected one · beside it. ⇧Tab moves it up a level.' },
+      { k: 'Space / double-click', d: 'Edit a node. ↵ saves, esc cancels, Tab saves and starts the next one beneath. Editing the centre renames the note.' },
+      { k: 'drag', d: 'Drop on a node’s middle to put a branch inside it, or on its edge to place it before or after.' },
+      { k: '← → ↑ ↓  ·  ⌥↑ / ⌥↓', d: 'Move around · reorder the selected branch.' },
+      { k: '⌘↵ · F · ⌫', d: 'Cycle text → ☐ → ☑ · fold the branch · delete it. ⌘Z undoes.' },
+      { k: 'scroll · ⌘-scroll', d: 'Pan (or drag the background) · zoom. ⌘0 fits the whole map.' },
+      { k: '≡ on a node', d: 'It has paragraphs the map doesn’t show. Click to open the note there.' }
+    ]
+  },
+  {
     title: 'Canvas',
     note: 'An infinite whiteboard, saved as a portable .canvas file.',
     rows: [
@@ -223,7 +241,6 @@ const SECTIONS: Section[] = [
     rows: [
       { k: 'PDF', d: 'Open a PDF in a split, highlight text, and each highlight flows back into your note as a linkable reference.' },
       { k: 'Compile', d: 'From a note’s ⋯ menu: stitches a hub note and everything it links to into one linear document, headings demoted per depth.' },
-      { k: '❧ Tend', d: 'Suggested connections (notes co-mentioned but unlinked), orphans, stubs, stale notes, broken links.' },
       { k: 'Templates', d: 'Any .md in Templates/. /template inserts one into the current note; New ▾ creates from one. {{date}} and {{title}} are filled in.' },
       { k: 'find & replace', d: 'In-note find and replace from the ⋯ menu.' },
       { k: 'spellcheck', d: 'Whole-note spellcheck; right-click a squiggle for suggestions or to add it to the vault’s ignore list.' }
@@ -276,7 +293,13 @@ export function Help({ onClose }: { onClose: () => void }): React.JSX.Element {
 
   return (
     <div className="modal-overlay" onMouseDown={onClose}>
-      <div className="modal help-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className="modal help-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Help and shortcuts"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-head">
           <span>Help &amp; shortcuts</span>
           <button className="icon-btn" onClick={onClose} title="Close">

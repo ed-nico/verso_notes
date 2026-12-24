@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { parseTarget } from '../lib/links'
 import { assetUrl } from '../lib/assets'
+import { peekAsset, resolveAsset } from '../lib/assetIndex'
 import { openLinkTarget } from '../lib/openLink'
 import { spellStatus } from '../lib/spell'
 import { hoverLink, unhoverLink } from './LinkPreview'
@@ -83,7 +84,43 @@ function ResizableImage({
   )
 }
 
+/** `![[photo.png|300]]` — an Obsidian image embed: a FILENAME, found via the asset index. */
+function WikiImage({
+  target,
+  size,
+  onResize
+}: {
+  target: string
+  size?: string
+  onResize?: (src: string, width: number) => void
+}): React.JSX.Element {
+  const [path, setPath] = useState<string | null | undefined>(() => peekAsset(target))
+  useEffect(() => {
+    const sync = peekAsset(target)
+    if (sync !== undefined) {
+      setPath(sync)
+      return
+    }
+    let alive = true
+    void resolveAsset(target).then((p) => alive && setPath(p))
+    return () => {
+      alive = false
+    }
+  }, [target])
+  if (path === undefined) return <span className="md-img-pending" />
+  if (path === null) return <span className="md-img-missing">{`![[${target}]]`}</span>
+  const w = size && /^\d+/.test(size) ? Number(size.match(/^\d+/)![0]) : undefined
+  return <ResizableImage src={assetUrl(path)} rawSrc={`wiki:${target}`} alt={target} width={w} onResize={onResize} />
+}
+
 const WORD_TOKEN_RE = /[A-Za-z][A-Za-z']*/g
+
+/** Skip click-to-navigate when the user just finished highlighting text or block-selecting rows. */
+function isSelectingText(el: EventTarget & HTMLElement): boolean {
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed) return true
+  return !!el.closest('.bl-row.selected')
+}
 
 // ![alt](src) | [text](url) | [[wikilink]] | `code` | **bold** | *italic* | _italic_ | #tag | bare URL | ~~strike~~ | ==highlight== | $math$
 //
@@ -95,7 +132,10 @@ const MD_RE = new RegExp(
   /!\[([^\]\n]*)\]\(([^)\n]+)\)|\[([^\]\n]+?)\]\(([^)\n]+)\)|\[\[([^\]\n]+?)\]\]|(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\*[^*\n]+?\*)|(?<![A-Za-z0-9])_([^_\n]+?)_(?![A-Za-z0-9])|(?<=^|\s)#([\p{L}\d_][\p{L}\d_/-]*)|(https?:\/\/[^\s<>]+)|(~~[^~\n]+?~~)|(==[^=\n]+?==)/u
     .source +
     '|' +
-    MATH_INLINE_SRC,
+    MATH_INLINE_SRC +
+    // 15: %%comment%% — never rendered. 16: ![[image.ext]] embed (case-insensitive ext).
+    /|(%%[\s\S]*?%%)|!\[\[([^\]\n]+?\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp]|[Ss][Vv][Gg]|[Bb][Mm][Pp]|[Aa][Vv][Ii][Ff])(?:\|[^\]\n]*)?)\]\]/u
+      .source,
   'gu'
 )
 
@@ -177,8 +217,8 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
           className="md-link"
           role="link"
           tabIndex={0}
-          onMouseDown={(e) => {
-            if (e.button !== 0) return // only left-click navigates
+          onClick={(e) => {
+            if (isSelectingText(e.currentTarget)) return
             e.preventDefault()
             e.stopPropagation()
             openLinkTarget(url)
@@ -195,7 +235,7 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
       )
     } else if (m[5] !== undefined) {
       // wikilink
-      const body = m[5]
+      const body = m[5].replace('\\|', '|') // `[[Note\|Alias]]`, the in-table spelling
       const pipe = body.indexOf('|')
       const linkPart = pipe === -1 ? body : body.slice(0, pipe)
       const alias = pipe === -1 ? null : body.slice(pipe + 1).trim() || null
@@ -212,8 +252,8 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
             role="button"
             tabIndex={0}
             title={`${rawPage} · ${entityType} — click to expand`}
-            onMouseDown={(e) => {
-              if (e.button !== 0) return // only left-click acts
+            onClick={(e) => {
+              if (isSelectingText(e.currentTarget)) return
               e.preventDefault()
               e.stopPropagation()
               if (e.metaKey || e.ctrlKey) opts.onNavigate(linkPart, true)
@@ -229,7 +269,7 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
             }}
           >
             {alias ?? linkPart}
-            <span className="entity-badge">{entityType}</span>
+            <span className="entity-badge" data-caret-skip="1">{entityType}</span>
           </span>
         )
       } else {
@@ -239,8 +279,8 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
             className={'cm-wikilink' + (resolved ? '' : ' unresolved')}
             role="link"
             tabIndex={0}
-            onMouseDown={(e) => {
-              if (e.button !== 0) return // only left-click navigates
+            onClick={(e) => {
+              if (isSelectingText(e.currentTarget)) return
               e.preventDefault()
               e.stopPropagation()
               opts.onNavigate(linkPart, e.metaKey || e.ctrlKey)
@@ -278,10 +318,10 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
           className={'cm-tag' + (opts.onTag ? ' clickable' : '')}
           role={opts.onTag ? 'button' : undefined}
           tabIndex={opts.onTag ? 0 : undefined}
-          onMouseDown={
+          onClick={
             opts.onTag
               ? (e) => {
-                  if (e.button !== 0) return // only left-click opens the tag
+                  if (isSelectingText(e.currentTarget)) return
                   e.preventDefault()
                   e.stopPropagation()
                   opts.onTag!(tag)
@@ -319,8 +359,8 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
           role="link"
           tabIndex={0}
           title={href}
-          onMouseDown={(e) => {
-            if (e.button !== 0) return // only left-click navigates
+          onClick={(e) => {
+            if (isSelectingText(e.currentTarget)) return
             e.preventDefault()
             e.stopPropagation()
             openLinkTarget(href)
@@ -347,6 +387,11 @@ export function renderInline(text: string, opts: RenderOpts): React.ReactNode[] 
     } else if (m[14] !== undefined) {
       // Inline math — the group is the TeX itself, without the `$` delimiters.
       nodes.push(<MathSpan key={key++} tex={m[14]} />)
+    } else if (m[15] !== undefined) {
+      // %%comment%%: the author's aside — hidden when rendered, kept on disk.
+    } else if (m[16] !== undefined) {
+      const [target, size] = m[16].split('|')
+      nodes.push(<WikiImage key={key++} target={target} size={size} onResize={opts.onImageResize} />)
     }
     last = m.index + m[0].length
   }

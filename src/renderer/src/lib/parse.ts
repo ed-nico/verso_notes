@@ -1,7 +1,7 @@
 import type { LinkRef, ParsedNote } from '@shared/types'
 import { frontmatterAliases, frontmatterTags, isSystemProp, parseFrontmatter } from './frontmatter'
-import { basename, parseTarget } from './links'
-import { codeRanges, embedRanges, inRanges } from './md'
+import { basename, parseTarget, splitWikiLink } from './links'
+import { codeRanges, commentRanges, embedRanges, inRanges } from './md'
 
 const WIKILINK_RE = /\[\[([^\]\n]+?)\]\]/g
 // A tag needs at least one letter (the lookahead), so `#2024` is a plain number
@@ -9,12 +9,8 @@ const WIKILINK_RE = /\[\[([^\]\n]+?)\]\]/g
 export const TAG_RE = /(^|[\s(])#(?=[\d_/-]*\p{L})([\p{L}\d_][\p{L}\d_/-]*)/gu
 
 /** Parse a single wikilink body "target|alias" into a LinkRef (unresolved). */
-function parseLinkBody(body: string): LinkRef {
-  const pipe = body.indexOf('|')
-  const linkPart = pipe === -1 ? body : body.slice(0, pipe)
-  // An empty alias (`[[Note|]]`) is normalized to undefined so downstream code,
-  // which treats `alias` as optional, behaves consistently.
-  const alias = pipe === -1 ? undefined : body.slice(pipe + 1).trim() || undefined
+function parseLinkBody(raw: string): LinkRef {
+  const { linkPart, alias } = splitWikiLink(raw)
   return {
     target: null, // resolved later against the vault file list
     raw: parseTarget(linkPart).page,
@@ -26,7 +22,8 @@ export function parseNote(path: string, text: string): ParsedNote {
   const { data, body } = parseFrontmatter(text)
   // Query/base blocks are skipped alongside code: their #tags and [[links]] are
   // search criteria, not things this note is about.
-  const skip = [...codeRanges(body), ...embedRanges(body)]
+  const code = codeRanges(body)
+  const skip = [...code, ...embedRanges(body), ...commentRanges(body, code)]
 
   // --- Wikilinks ---
   const links: LinkRef[] = []
@@ -121,7 +118,8 @@ export function contextForLink(
   occurrence = 0
 ): { text: string; line: number } {
   const { body, bodyLine } = parseFrontmatter(text)
-  const skip = codeRanges(body)
+  const code = codeRanges(body)
+  const skip = [...code, ...commentRanges(body, code)]
   const lines = body.split('\n')
   const needle = rawPage.toLowerCase()
   let seen = 0
@@ -133,7 +131,7 @@ export function contextForLink(
     WIKILINK_RE.lastIndex = 0
     while ((mm = WIKILINK_RE.exec(lines[i]))) {
       if (inRanges(lineStart + mm.index, skip)) continue
-      if (parseTarget(mm[1].split('|')[0]).page.toLowerCase() === needle) {
+      if (parseTarget(splitWikiLink(mm[1]).linkPart).page.toLowerCase() === needle) {
         if (seen === occurrence) return { text: lines[i], line: bodyLine + i }
         seen++
       }

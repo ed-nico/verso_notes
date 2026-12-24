@@ -51,7 +51,13 @@ export function Settings({ onClose }: { onClose: () => void }): React.JSX.Elemen
 
   return (
     <div className="modal-overlay" onMouseDown={onClose}>
-      <div className="modal settings-modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        className="modal settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="modal-head">
           <span>Settings</span>
           <button className="icon-btn" onClick={onClose} title="Close">

@@ -25,21 +25,22 @@ export interface Highlight {
 
 export const HL_COLORS = ['#f7d44c', '#7ee081', '#6cb6ff', '#ff8fa3', '#c79bff']
 
-function sidecarPath(pdfPath: string): string {
-  return pdfPath + '.hl.json'
-}
-
+/** Highlights live in a `<file>.pdf.hl.json` sidecar beside the PDF (the main process
+ *  derives that name; it has its own IPC because the note channels take `.md` only —
+ *  routing them through writeNote is how every highlight used to be silently dropped). */
 export async function loadHighlights(pdfPath: string): Promise<Highlight[]> {
-  const c = await window.verso.readNote(sidecarPath(pdfPath))
-  if (!c) return []
+  const text = await window.verso.readHighlights(pdfPath)
+  if (!text) return []
   try {
-    const parsed = JSON.parse(c.text)
+    const parsed = JSON.parse(text)
     return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
   }
 }
 
-export async function saveHighlights(pdfPath: string, list: Highlight[]): Promise<void> {
-  await window.verso.writeNote(sidecarPath(pdfPath), JSON.stringify(list, null, 2))
+/** Resolves to an error message when the write failed, so the caller can surface it. */
+export async function saveHighlights(pdfPath: string, list: Highlight[]): Promise<string | null> {
+  const r = await window.verso.writeHighlights(pdfPath, JSON.stringify(list, null, 2))
+  return r.ok ? null : r.error
 }

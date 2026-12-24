@@ -18,13 +18,16 @@ export function codeRanges(text: string): Array<[number, number]> {
   let pos = 0
   let fenceStart = -1
   let fenceChar = ''
+  let fenceLen = 0
   for (const line of lines) {
-    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (m) {
       if (fenceStart === -1) {
         fenceStart = pos
         fenceChar = m[1][0]
-      } else if (m[1][0] === fenceChar) {
+        fenceLen = m[1].length
+      } else if (m[1][0] === fenceChar && m[1].length >= fenceLen && m[2].trim() === '') {
+        // Same rule as the editor (blocks.ts): same char, at least as long, bare.
         ranges.push([fenceStart, pos + line.length])
         fenceStart = -1
       }
@@ -40,6 +43,22 @@ export function codeRanges(text: string): Array<[number, number]> {
     if (!inRanges(m.index, ranges)) ranges.push([m.index, m.index + m[0].length])
   }
   return ranges
+}
+
+/**
+ * The ranges of Obsidian `%%comments%%` (inline or spanning lines) outside code.
+ * A comment is the author's note to self: its `[[links]]` and `#tags` aren't the
+ * note's, and it never renders.
+ */
+export function commentRanges(text: string, code: Array<[number, number]> = codeRanges(text)): Array<[number, number]> {
+  const out: Array<[number, number]> = []
+  if (!text.includes('%%')) return out
+  const re = /%%[\s\S]*?%%/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    if (!inRanges(m.index, code)) out.push([m.index, m.index + m[0].length])
+  }
+  return out
 }
 
 /** True when `pos` falls inside one of the [start, end) `ranges`. */

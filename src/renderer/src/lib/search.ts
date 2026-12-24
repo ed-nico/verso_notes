@@ -51,20 +51,17 @@ export function fuzzyScore(query: string, target: string): number {
  */
 interface BodyDoc {
   text: string
-  body: string
+  /** The lowercased body — all a search needs. The original-case body is only for
+   *  a hit's snippet, so it is re-derived for those few rather than cached for all. */
   lower: string
 }
 const bodyCache = new Map<string, BodyDoc>()
 
 /**
- * Character budget for the cache. Each entry holds a stripped body AND a lowercased
- * copy of it, so an unbounded cache is roughly twice the vault's text on top of the
- * `texts` map itself — 30 MB on a 7 MB vault, 300 MB on a 70 MB one. Insertion order
- * makes the Map an LRU-by-age: over budget, the oldest entries go first.
- *
- * The budget is deliberately generous. A cap smaller than the working set would
- * thrash — search re-reads every note on each keystroke, so entries evicted at the
- * start of a pass would be recomputed before the pass ends.
+ * Byte budget for the cache (UTF-16, so 2 bytes a char): ~20M characters of
+ * lowercased body text, enough for a 20 MB vault whole. Past that, new notes are
+ * simply not cached (see bodyOf) — they cost a strip + lowercase per search, the
+ * rest still hit.
  */
 const BODY_BUDGET = 40_000_000
 let bodyChars = 0
@@ -78,24 +75,26 @@ export function clearSearchCache(): void {
 /** Drop one note from the cache (on delete/rename). */
 export function dropFromSearchCache(path: string): void {
   const hit = bodyCache.get(path)
-  if (hit) bodyChars -= hit.body.length * 2
+  if (hit) bodyChars -= hit.lower.length * 2
   bodyCache.delete(path)
 }
 
 function bodyOf(path: string, text: string, fast: boolean): BodyDoc {
   const hit = bodyCache.get(path)
   if (hit && hit.text === text) return hit
-  if (hit) bodyChars -= hit.body.length * 2
+  if (hit) {
+    bodyChars -= hit.lower.length * 2
+    bodyCache.delete(path)
+  }
   const body = fast ? stripFrontmatterFast(text) : stripFrontmatter(text)
-  const doc: BodyDoc = { text, body, lower: body.toLowerCase() }
-  bodyCache.set(path, doc)
-  bodyChars += body.length * 2
-  while (bodyChars > BODY_BUDGET) {
-    const oldest = bodyCache.keys().next()
-    if (oldest.done || oldest.value === path) break // never evict what we just stored
-    const victim = bodyCache.get(oldest.value)!
-    bodyChars -= victim.body.length * 2
-    bodyCache.delete(oldest.value)
+  const doc: BodyDoc = { text, lower: body.toLowerCase() }
+  // Over budget, STOP ADMITTING rather than evicting the oldest. Every keystroke
+  // scans the whole vault in the same order, so evict-oldest on a vault bigger
+  // than the budget pushed out each entry just before it was needed again — a 0%
+  // hit rate. Admit-until-full keeps a stable, always-hit majority instead.
+  if (bodyChars + doc.lower.length * 2 <= BODY_BUDGET) {
+    bodyCache.set(path, doc)
+    bodyChars += doc.lower.length * 2
   }
   return doc
 }
@@ -149,7 +148,6 @@ export function searchNotes(
     // With parsed data available there's nothing left to learn from the YAML —
     // slice the body off with a plain fence scan. Fall back to the full parse.
     const doc = needBody ? bodyOf(f.path, texts[f.path] ?? '', !!p) : null
-    const body = doc?.body ?? ''
     const bodyLower = doc?.lower ?? ''
 
     // (1) Quick-switcher fuzzy path: the whole query as a subsequence of a name/alias.
@@ -184,7 +182,11 @@ export function searchNotes(
     let snippet = ''
     if (firstBodyIdx >= 0) {
       inBody = true
-      snippet = snippetAround(body, firstBodyIdx, terms[0].length)
+      // Original case for the snippet, re-sliced for this hit only. Fall back to the
+      // lowercased text if case-folding changed the length (offsets would drift).
+      const text = texts[f.path] ?? ''
+      const body = p ? stripFrontmatterFast(text) : stripFrontmatter(text)
+      snippet = snippetAround(body.length === bodyLower.length ? body : bodyLower, firstBodyIdx, terms[0].length)
     }
 
     const score = (fuzzyOk ? fuzzyBest + 20 : 0) + (termsOk ? nameTermScore + bodyTermScore : 0)

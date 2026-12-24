@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useStore } from '../store'
 import { getFrontmatter } from '../lib/frontmatter'
+import { seedColors } from '../lib/propColors'
 import { buildSupertagIndex, fieldsForNote, supertagsForNote, supertagsFromParsed } from '../lib/supertags'
 import { ValueEditor } from './PropertiesPanel'
 
@@ -52,9 +53,11 @@ export function EntityCard({ path, onClose }: { path: string; onClose: () => voi
                 type={f.type}
                 value={data[f.name]}
                 options={f.options}
+                colors={f.type === 'select' && f.options?.length ? seedColors(f.options, f.colors ?? {}) : undefined}
+                target={f.target}
                 onCommit={(v) => update(f.name, v)}
                 onOpenDate={(iso) => void ensureDailyNote(iso).then(openNote)}
-                onOpenNote={(n) => void navigate(n)}
+                onOpenNote={(n, side) => void navigate(n, side)}
               />
             </div>
           </div>

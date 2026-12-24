@@ -18,7 +18,8 @@
  * type is a per-note detail.
  */
 
-import { optionColors, type OptionColor } from './propColors'
+import { optionColors, seedColors, type OptionColor } from './propColors'
+import { isSupertagDef, parseFields } from './supertags'
 
 export interface PropSchema {
   /** The note the options were read from — where an edit to them belongs. */
@@ -34,15 +35,29 @@ interface SchemaSource {
 
 /** Every Select vocabulary defined in the vault, keyed by property name. When two
  *  notes define the same property, the first by path wins — an arbitrary choice,
- *  but a STABLE one (hydration order isn't). */
+ *  but a STABLE one (hydration order isn't). Supertag `Tags/*.md` select fields
+ *  also contribute their options and colours vault-wide. */
 export function vaultPropSchemas(notes: Iterable<SchemaSource>): Record<string, PropSchema> {
   const out: Record<string, PropSchema> = {}
   // Filter BEFORE sorting: a handful of notes in a vault define options, and
   // sorting the whole vault to order three of them was the bulk of the cost.
   const definers: SchemaSource[] = []
+  const tagDefs: SchemaSource[] = []
   for (const n of notes) {
     const raw = n.frontmatter._options
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) definers.push(n)
+    if (isSupertagDef(n.path) && n.frontmatter.fields) tagDefs.push(n)
+  }
+  tagDefs.sort((a, b) => a.path.localeCompare(b.path))
+  for (const n of tagDefs) {
+    for (const f of parseFields(n.frontmatter.fields)) {
+      if (f.type !== 'select' || !f.options?.length || out[f.name]) continue
+      out[f.name] = {
+        from: n.path,
+        options: f.options,
+        colors: seedColors(f.options, f.colors ?? {})
+      }
+    }
   }
   definers.sort((a, b) => a.path.localeCompare(b.path))
   for (const n of definers) {

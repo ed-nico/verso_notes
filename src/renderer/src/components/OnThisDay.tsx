@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { ChevronRight } from 'lucide-react'
 import { useStore } from '../store'
 import { dailyDateOf, formatLong, todayISO } from '../lib/dates'
 import { hoverLink, unhoverLink } from './LinkPreview'
@@ -29,7 +30,7 @@ export function OnThisDay(): React.JSX.Element {
   return (
     <div className="otd">
       <button className="rightbar-section-head" onClick={() => setOpen((v) => !v)}>
-        <span className="rightbar-caret">{open ? '▾' : '▸'}</span>
+        <ChevronRight className={'rightbar-caret' + (open ? ' open' : '')} />
         On this day
         {entries.length > 0 && <span className="rightbar-section-count">{entries.length}</span>}
       </button>

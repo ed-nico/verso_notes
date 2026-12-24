@@ -41,6 +41,7 @@ export const KEYMAP: KeyBinding[] = [
   { keys: '⌘W', label: 'Close the rightmost split pane', scope: 'global', group: 'Panels' },
 
   { keys: '⌘N', label: 'New note', scope: 'global', group: 'Notes' },
+  { keys: '⌘⇧M', label: 'Show this note as a mind map, and back', scope: 'global', group: 'Notes' },
   { keys: '⌘S', label: 'Flush pending writes (edits already save themselves)', scope: 'global', group: 'Notes' },
 
   { keys: '⌘⇧T', label: 'Quick capture — add a task to today', scope: 'global', group: 'Capture' },

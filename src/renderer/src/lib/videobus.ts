@@ -75,10 +75,15 @@ export function installVideoListener(): void {
   if (installed || typeof window === 'undefined') return
   installed = true
   window.addEventListener('message', (e: MessageEvent) => {
-    const origin = e.origin
-    if (!/(youtube\.com|youtube-nocookie\.com|vimeo\.com)$/.test(new URL(origin).hostname.replace(/^www\./, ''))) {
-      // Not from a known video origin — ignore.
+    // Only the video providers' own frames. This check used to fall through (an
+    // empty `if`), and `new URL('null')` from an opaque origin threw on every message.
+    let host: string
+    try {
+      host = new URL(e.origin).hostname
+    } catch {
+      return
     }
+    if (!/(^|\.)(youtube\.com|youtube-nocookie\.com|vimeo\.com)$/.test(host)) return
     let data: unknown = e.data
     if (typeof data === 'string') {
       try {

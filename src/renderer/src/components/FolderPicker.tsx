@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
 import { dirname } from '../lib/links'
 import { fuzzyScore } from '../lib/search'
+import { isComposing } from '../lib/ime'
 
 /**
  * "Move to folder…" — pick a destination by typing.
@@ -29,7 +30,7 @@ export function FolderPicker({
   name: string
   placeholder?: string
   /** Given, this runs instead of moving the note — the picker is then just a
-   *  filterable folder list (Tend's ignore list uses it that way). */
+   *  filterable folder list . */
   onPick?: (folder: string) => void
   onClose: () => void
 }): React.JSX.Element {
@@ -81,6 +82,7 @@ export function FolderPicker({
   }
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
+    if (isComposing(e)) return
     if (e.key === 'Escape') {
       e.preventDefault()
       onClose()
@@ -98,7 +100,14 @@ export function FolderPicker({
 
   return (
     <div className="palette-overlay" onMouseDown={onClose}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
+      <div
+        className="palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Choose folder"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={onKeyDown}
+      >
         <input
           ref={inputRef}
           className="palette-input"

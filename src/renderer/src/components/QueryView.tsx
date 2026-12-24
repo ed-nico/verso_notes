@@ -1,6 +1,5 @@
 import { useMemo } from 'react'
 import { useStore } from '../store'
-import { resolveTarget } from '../lib/links'
 import { renderInline } from './InlineMarkdown'
 import { noteColumn, type QueryBlock, type QueryNote } from '../lib/query'
 
@@ -28,7 +27,8 @@ export function QueryView({
   onEdit?: () => void
 }): React.JSX.Element {
   const index = useStore((s) => s.index)
-  const files = useStore((s) => s.files)
+  useStore((s) => s.fileResolver)
+  const resolveLink = useStore((s) => s.resolveLink)
   const previewInSidePane = useStore((s) => s.previewInSidePane)
   const openInSidePane = useStore((s) => s.openInSidePane)
   const navigate = useStore((s) => s.navigate)
@@ -38,8 +38,7 @@ export function QueryView({
   const { spec, blocks, notes, groups, total } = result
   const cols = spec.cols?.length ? spec.cols : DEFAULT_COLS
 
-  const isResolved = (r: string): boolean =>
-    (resolveTarget(r, files.map((f) => f.path)) ?? index.resolvePath(r)) !== null
+  const isResolved = (r: string): boolean => resolveLink(r) !== null
   const opts = { isResolved, onNavigate: navigate }
 
   // Results open BESIDE the query, not over it: the list is the thing you came
@@ -129,8 +128,8 @@ export function QueryView({
             </tr>
           </thead>
           <tbody>
-            {rows.map((b, i) => (
-              <tr key={`${b.path}:${b.line}:${i}`}>
+            {rows.map((b) => (
+              <tr key={`${b.path}:${b.line}`}>
                 <td>
                   {b.isTask && (
                     <input
@@ -162,8 +161,8 @@ export function QueryView({
       </div>
     ) : (
       <>
-        {rows.map((b, i) => (
-          <div className="queryview-row" key={`${b.path}:${b.line}:${i}`}>
+        {rows.map((b) => (
+          <div className="queryview-row" key={`${b.path}:${b.line}`}>
             {b.isTask && (
               <input
                 type="checkbox"

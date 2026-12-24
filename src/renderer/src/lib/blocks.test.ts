@@ -300,3 +300,53 @@ describe('parseBlocks frontmatter detection (2026-07 audit)', () => {
     expect(blocks.map((b) => b.text)).toEqual(['body'])
   })
 })
+
+describe('parseBlocks — review fixes', () => {
+  it('nests 4-space and tab outlines by comparing indents', () => {
+    const four = parseBlocks('- a\n    - b\n        - c\n    - d\n').blocks
+    expect(four.map((b) => b.level)).toEqual([0, 1, 2, 1])
+    const tabs = parseBlocks('- a\n\t- b\n\t\t- c\n\t- d\n').blocks
+    expect(tabs.map((b) => b.level)).toEqual([0, 1, 2, 1])
+  })
+
+  it('keeps a long fence open past a shorter inner fence, and re-emits it long enough', () => {
+    const src = '````md\n```js\nx\n```\n````\n'
+    const { blocks, frontmatter } = parseBlocks(src)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].text).toBe('```js\nx\n```')
+    expect(serializeBlocks(blocks, frontmatter)).toBe(src)
+  })
+
+  it('keeps multi-line display math (with a blank line) as one block', () => {
+    const { blocks } = parseBlocks('$$\na\n\nb\n$$\n\nafter\n')
+    expect(blocks.map((b) => b.text)).toEqual(['$$\na\n\nb\n$$', 'after'])
+  })
+
+  it('does not let an unclosed "$$" swallow the note', () => {
+    const { blocks } = parseBlocks('$$5 off today\n\nnext\n')
+    expect(blocks.map((b) => b.text)).toEqual(['$$5 off today', 'next'])
+  })
+
+  it('does not take a trailing ^2 for a block anchor', () => {
+    const { blocks } = parseBlocks('area is x ^2\n\nsee here ^abc123\n')
+    expect(blocks[0].text).toBe('area is x ^2')
+    expect(blocks[1].anchor).toBe('abc123')
+  })
+
+  it('agrees with parseFrontmatter: malformed YAML is body, not hidden metadata', () => {
+    const { blocks, frontmatter } = parseBlocks('---\nkey: [oops\n---\n\nbody\n')
+    expect(frontmatter).toBe('')
+    expect(blocks.map((b) => b.text).join('|')).toContain('body')
+  })
+})
+
+describe('tables', () => {
+  it('splits on real pipes only — not escaped, not in [[link|alias]], not in code', async () => {
+    const { parseTable, escapeTableCell } = await import('./blocks')
+    const t = parseTable('| a | b | c |\n| :-- | :-: | --: |\n| x \\| y | [[Note|Alias]] | `p|q` |')
+    expect(t.align).toEqual(['left', 'center', 'right'])
+    expect(t.rows[0]).toEqual(['x | y', '[[Note|Alias]]', '`p|q`'])
+    expect(escapeTableCell('x | y')).toBe('x \\| y')
+    expect(escapeTableCell('[[Note|Alias]]')).toBe('[[Note|Alias]]')
+  })
+})

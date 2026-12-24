@@ -119,7 +119,7 @@ Key invariants and patterns:
 - **Daily notes are created on first EDIT, not first view.** `ensureDailyNote` writes the file
   and is for DELIBERATE acts (clicking a date, ⌘D, quick capture); the journal feed calls
   `primeDailyNote`, which puts the template text in `texts` only — no `parsed` entry, so an
-  unwritten day never reaches the index, search, the graph or Tend, and the first keystroke is
+  unwritten day never reaches the index, search or the graph, and the first keystroke is
   what hits disk. Creating on view is how a second device minted a blank template over a day
   the first device had already filled in, which whole-file sync then surfaced as a conflict.
   Relatedly, `queueWrite` registers a written path in `files` if it wasn't there: `writeNote`
@@ -191,13 +191,24 @@ Key invariants and patterns:
 The README mentions CodeMirror, but the editor is now a bespoke block outliner. (There is no
 `codemirror` dependency.)
 - **`components/BlockEditor.tsx`** — the outliner: `<textarea>`-per-block editing, indent/outdent,
-  folding, drag-reorder, block multi-select, word-level undo, `[[`-autocomplete, a fixed
-  formatting toolbar (`.fmt-bar`, sticky at the top of each editor; `applyInline` toggles
+  folding, drag-reorder, block multi-select, word-level undo, `[[`-autocomplete, a floating
+  formatting toolbar (`.fmt-bar` in a zero-height sticky `.fmt-dock`, shown only while a block
+  is being edited, so it never shifts the text; `applyInline` toggles
   inline markers — also ⌘B/⌘I/⌘E — and `setBlockKind` toggles heading/bullet/todo), and a `/`
   command menu (`SLASH_COMMANDS`: Insert template, headings, todo, bullet, table, query, base).
   Renders `{{query …}}`/`{{base …}}` blocks as embeds, `---` as `<hr>`, and a trailing
   click-to-write tail. `/template` (and the sidebar right-click "Apply template") merge a
   template's frontmatter + body into the CURRENT note via `applyTemplateToNote`/`insertTemplate`.
+- **`components/MindMapView.tsx`** + **`lib/mindmap.ts`** — any note as an EDITABLE mind map
+  (⌘⇧M, `mapNotes` in the store, session-only). A view, never a format: `buildMap` derives a
+  tree from the same flat `Block[]`, each edit returns new blocks, and they go out through
+  `setNoteBody`. Exactly one of outline/map is mounted per note, and `toggleMap` runs the
+  flushers BEFORE switching, because the incoming view reads the note while it mounts. Under a
+  heading, list items must precede sub-headings, so `moveNode` picks the nearest position that
+  re-parents nobody else; `mindmap.test.ts` tries every possible drag to hold it to that.
+  Paragraphs/tables/code are a node's `body` (the ≡ marker), never branches. A just-added node
+  is a draft and isn't written until it has text. Sizes are measured from the DOM, so layout is
+  two-pass; `assignSides` remembers each branch's side so typing never makes one jump across.
 - **`components/BlockRow.tsx`** — one memoized outliner row; indent guides are one
   background-IMAGE gradient per row (never the `background` shorthand — the selected fill is a
   background-COLOUR from CSS and the shorthand would clear the guides), so a deep outline costs
@@ -335,26 +346,21 @@ The README mentions CodeMirror, but the editor is now a bespoke block outliner. 
   order, cycle-safe, depth/count caps) into one linear document — headings demoted per depth,
   `^anchors` stripped, links optionally flattened. Rendered by `CompileView` (the `compile`
   modal, opened from the page ⋯ menu / palette on the active note).
-- **`tend.ts`** — the Tend ("gardener") report: suggested connections (note names co-mentioned
-  without links, one combined-alternation scan), orphans, stubs, stale notes, broken links,
-  and near-duplicates. Folders the user has excluded (`ignoreTest`, from `.verso/tend.json`
-  via `store.tendIgnore`) are skipped as targets AND as mention sources: reference material —
-  scripture, workout logs, an imported archive — is full of notes that look alike and link to
-  nothing, and reporting them forever is what makes the page not worth opening. The test
-  matches on a `/` boundary, so `Bible` never swallows `Bibles.md`. Rendered by `TendView` (sidebar `❧ Tend`, `view: 'tend'`); a duplicate
-  pair opens `CompareView`, a side-by-side line diff that deliberately WRITES NOTHING —
-  deciding what a duplicate means (keep, merge, link) is the user's, and a wrong auto-merge
-  is unrecoverable.
+
 - **`bases.ts`** — Base type + filtering helpers (no storage; persistence is the vault file
-  above). **`components/BaseView.tsx`** is the shared renderer (table/gallery) used by both the
-  Bases page (`BasesView`, interactive) and inline `{{base <name> [limit:N] [layout:…]}}`
-  embeds (`BaseEmbed`, read-only). Templates are derived live from the `Templates/` folder
+  above). Layouts: table / gallery / board / calendar (`dateKey`, else the first date-valued
+  property). **Views:** `views[]` + `activeView` exist only once a second view is added; the
+  base's top-level `layout`/`groupKey`/`sortKey`/`sortDir`/`dateKey` always MIRROR the active
+  view, so every reader (embeds included) just reads the top level. Writes must go through
+  `patchBase` (routes view keys into the active view too) — a plain `{...b, ...p}` merge
+  would let the two drift. Filters and columns are base-wide on purpose: a Board and a
+  Calendar of one base must agree on what's in it.
+  **`components/BaseView.tsx`** is the shared renderer used by the Bases page (`BasesView`),
+  a typed tag's page (`TagsView`) — both interactive (`onPatch`), which adds the `ViewBar`
+  (tabs, layout, group/date field) and ＋ New (`createNoteWith`: an Untitled note in the
+  base's folder + tag, plus the clicked column/day's value) — and inline
+  `{{base <name> [limit:N] [layout:…]}}` embeds (`BaseEmbed`, read-only). Templates are derived live from the `Templates/` folder
   (`templatesFromFiles`) — there is no `listTemplates` IPC.
-- **`diff.ts` + `similar.ts`'s `duplicatePairs`** — Tend's near-duplicate report. All-pairs
-  cosine is O(n²), so each note proposes only notes sharing one of its heaviest tf-idf terms
-  (an inverted index over the top few) and only those pairs are scored. `duplicatePairs` takes
-  the FULL texts map plus a `skip` predicate — never a pre-filtered map, which would miss
-  `corpusOf`'s identity cache and evict the corpus `similarNotes` is using.
 - **`propColors.ts` + `propSchema.ts`** — coloured Select properties. A Select's options live
   in the hidden `_options` frontmatter map and their colours in the parallel `_colors` one;
   the nine colour names are TOKENS, mapped to `--oc-*` variables per theme in
@@ -379,7 +385,7 @@ the UI, which says "tag" and "Schema" throughout.
 - **The definition note is created lazily**, on the first field added from a tag's page
   (`TagsView`'s `SchemaEditor` → `createSupertag` → `setSupertagFields`; `createSupertag`
   returns the def path for exactly this). This is load-bearing: minting a file per `#tag`
-  would put a stub in the file tree, the graph, search and Tend for every casual `#idea`.
+  would put a stub in the file tree, the graph and search for every casual `#idea`.
   `SchemaEditor` therefore renders for EVERY active tag, with `st` undefined until promotion.
 - **The Tags page lists tags from two sources** — tags used by notes, and definition notes
   (which do *not* tag themselves). Merging both is what makes a schema'd-but-unused tag
@@ -390,13 +396,21 @@ the UI, which says "tag" and "Schema" throughout.
   a nested map rendered as a generic row shows up as `[object Object]`).
 
 Any note carrying the tag (frontmatter `tags:`) is an **entity** exposing those fields.
-Authoring: typing `<name> #<tag> ` in the editor auto-creates/links an entity note, applies
+Authoring: typing `[[name]] #<tag> ` in the editor auto-creates/links an entity note, applies
 the tag, and rewrites the line to `[[name]]` (the `#tag` is consumed) — handled in
 `BlockEditor`'s `onChange`. A linked entity renders as a chip with a type badge
 (`InlineMarkdown` `cm-entity`); clicking expands `EntityCard` (edits write to the entity's
 frontmatter via the shared, exported `ValueEditor` in `PropertiesPanel`). A typed tag's page
-lists all instances in a table, one column per field. Store surface: `applySupertag` /
-`ensureEntity` / `createSupertag` / `setSupertagFields`.
+renders its instances as a full interactive **`BaseView`** (columns = resolved fields, typed by
+the schema via `fieldDefs` rather than inferred from values); its layout/grouping/views
+persist in the definition note's hidden `_view` frontmatter (`setSupertagView`) — `id`,
+`tag`, `columns` and `filters` are derived, never stored. The schema editor's **Inherits
+from** picker writes `extends:` (`setSupertagExtends`), refusing parents that would make a
+cycle. **Instance templates:** the definition note's BODY (minus a leading `# TagName`) is
+copied into new instances — ＋ New, `ensureEntity`, and `applySupertag` on an EMPTY note only
+(tagging must never rewrite text). Own body first, else the nearest ancestor's
+(`templateChain`). Store surface: `applySupertag` / `ensureEntity` / `createSupertag` /
+`setSupertagFields` / `setSupertagExtends` / `setSupertagView`.
 
 ### Cross-component buses
 
@@ -416,11 +430,15 @@ note passes `toolbar="always"` and renders its own bound bar instead.
   worker and the lib are lazy-loaded (`App.tsx`) because they're large.
 - Adding an IPC call means touching four files in order: `shared/types.ts` (`VersoApi`) →
   `preload/index.ts` → `main/index.ts` (`registerIpc`) → `main/workspace.ts`.
+- Icons are `lucide-react`, sized and stroked globally by `svg.lucide` in `styles/base.css` —
+  don't pass size props per call site, and don't put an icon component in `BlockRow` (one SVG
+  per row of a long outline; the fold chevron is CSS for that reason).
 - Import aliases: `@/*` → `src/renderer/src/*`, `@shared/*` → `src/shared/*`.
 - Design tokens (`styles/base.css`): the dark ground is WARM (hue ~35°) — a cool grey
   anywhere in the set gives the whole palette away. `--border`/`--border-strong` are a
   `color-mix` TINT OF `--text`, not their own greys, so a hairline belongs to whatever
-  surface it's on; `--sel-bg` is a low-opacity accent tint (a selected row gets a tint plus
+  surface it's on, and `--fill`/`--fill-strong` are the same idea for backgrounds — controls
+  get a soft tint instead of an outline; `--sel-bg` is a low-opacity accent tint (a selected row gets a tint plus
   a 2px spine, never a solid accent block). Radii come from `--radius-sm/--radius/--radius-lg`.
   Note that `getComputedStyle` returns `--border` as the literal `color-mix(…)` string —
   the graph canvases pass it straight to canvas, which parses it fine.

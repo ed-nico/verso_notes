@@ -1,6 +1,5 @@
 import { useEffect, useReducer, useRef } from 'react'
 import { useStore } from '../store'
-import { resolveTarget } from '../lib/links'
 
 import { renderNote, type InlineOpts } from './NotePreview'
 
@@ -59,11 +58,12 @@ export function unhoverLink(): void {
   if (shown) scheduleHide()
 }
 
-/** Mounted once at the app root; renders the floating preview while active. */
+/** Mounted once at the app root; zero store subscriptions while hidden. */
 export function LinkPreview(): React.JSX.Element | null {
   const [, force] = useReducer((c: number) => c + 1, 0)
   const popupRef = useRef<HTMLDivElement>(null)
-  const inPopup = (t: EventTarget | null): boolean => !!popupRef.current && t instanceof Node && popupRef.current.contains(t)
+  const inPopup = (t: EventTarget | null): boolean =>
+    !!popupRef.current && t instanceof Node && popupRef.current.contains(t)
 
   useEffect(() => {
     listeners.add(force)
@@ -104,18 +104,27 @@ export function LinkPreview(): React.JSX.Element | null {
     }
   }, [])
 
-  const files = useStore((s) => s.files)
+  if (!shown) return null
+  return <LinkPreviewBody hover={shown} popupRef={popupRef} />
+}
+
+function LinkPreviewBody({
+  hover,
+  popupRef
+}: {
+  hover: Hover
+  popupRef: React.RefObject<HTMLDivElement | null>
+}): React.JSX.Element | null {
   const parsed = useStore((s) => s.parsed)
   const index = useStore((s) => s.index)
+  const fileResolver = useStore((s) => s.fileResolver)
+  void index
+  void fileResolver
+  const resolveLink = useStore((s) => s.resolveLink)
   const navigate = useStore((s) => s.navigate)
   const openTag = useStore((s) => s.openTag)
 
-  if (!shown) return null
-  const path =
-    resolveTarget(
-      shown.raw,
-      files.map((f) => f.path)
-    ) ?? index.resolvePath(shown.raw)
+  const path = resolveLink(hover.raw)
   if (!path) return null
 
   const note = parsed[path]
@@ -123,7 +132,7 @@ export function LinkPreview(): React.JSX.Element | null {
   // Render the note formatted; links inside don't re-trigger previews, and clicking
   // one navigates (closing the popup).
   const opts: InlineOpts = {
-    isResolved: (raw) => (resolveTarget(raw, files.map((f) => f.path)) ?? index.resolvePath(raw)) !== null,
+    isResolved: (raw) => resolveLink(raw) !== null,
     onNavigate: (raw, side) => {
       hideNow()
       void navigate(raw, side)
@@ -136,8 +145,8 @@ export function LinkPreview(): React.JSX.Element | null {
   }
 
   const W = 500
-  const left = Math.max(8, Math.min(shown.x + 16, window.innerWidth - W - 12))
-  const top = Math.max(8, Math.min(shown.y + 16, window.innerHeight * 0.35))
+  const left = Math.max(8, Math.min(hover.x + 16, window.innerWidth - W - 12))
+  const top = Math.max(8, Math.min(hover.y + 16, window.innerHeight * 0.35))
 
   return (
     <div

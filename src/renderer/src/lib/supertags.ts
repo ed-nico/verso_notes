@@ -15,9 +15,15 @@
  *
  * Any note that carries `#person` (inline or via frontmatter `tags:`) is then an
  * INSTANCE of that supertag: the Properties panel offers its fields, and the tag's
- * page collects every instance into a table.
+ * page collects every instance into a base (table / board / gallery / calendar).
+ *
+ * The definition note's BODY is the template for new instances: whatever you
+ * write under the frontmatter of `Tags/Person.md` is copied into every Person
+ * created from the tag (a leading `# Person` heading excepted — that's the
+ * definition's own title, not instance content).
  */
 import type { ParsedNote } from '@shared/types'
+import { OPTION_COLORS, type OptionColor } from './propColors'
 
 export const TAGS_DIR = 'Tags'
 
@@ -30,6 +36,10 @@ export interface FieldDef {
   type: FieldType
   /** Allowed values, for `select` fields. */
   options?: string[]
+  /** Per-option colours, for `select` fields. */
+  colors?: Record<string, OptionColor>
+  /** Optional target supertag name (e.g. "Company"), for `link` or `list` fields. */
+  target?: string
 }
 
 export interface Supertag {
@@ -65,19 +75,34 @@ function normType(t: string): FieldType {
   return (FIELD_TYPES as string[]).includes(x) ? (x as FieldType) : 'text'
 }
 
-/** Parse a frontmatter `fields:` map into FieldDefs (value = type string, or `{type, options}`). */
-function parseFields(raw: unknown): FieldDef[] {
+function parseFieldColors(raw: unknown): Record<string, OptionColor> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, OptionColor> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' && (OPTION_COLORS as readonly string[]).includes(v)) {
+      out[k] = v as OptionColor
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Parse a frontmatter `fields:` map into FieldDefs (value = type string, or `{type, options, colors, target}`). */
+export function parseFields(raw: unknown): FieldDef[] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
   const out: FieldDef[] = []
   for (const [name, def] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof def === 'string') {
       out.push({ name, type: normType(def) })
     } else if (def && typeof def === 'object') {
-      const d = def as { type?: unknown; options?: unknown }
+      const d = def as { type?: unknown; options?: unknown; colors?: unknown; target?: unknown }
+      const colors = parseFieldColors(d.colors)
+      const target = typeof d.target === 'string' && d.target.trim() ? d.target.trim() : undefined
       out.push({
         name,
         type: normType(typeof d.type === 'string' ? d.type : 'text'),
-        options: Array.isArray(d.options) ? d.options.map(String) : undefined
+        options: Array.isArray(d.options) ? d.options.map(String) : undefined,
+        ...(colors ? { colors } : {}),
+        ...(target ? { target } : {})
       })
     }
   }
@@ -92,7 +117,21 @@ function parseExtends(raw: unknown): string[] {
 /** Serialize FieldDefs back into a frontmatter `fields:` map. */
 export function fieldsToFrontmatter(fields: FieldDef[]): Record<string, unknown> {
   const map: Record<string, unknown> = {}
-  for (const f of fields) map[f.name] = f.options?.length ? { type: f.type, options: f.options } : f.type
+  for (const f of fields) {
+    const hasOpts = !!f.options?.length
+    const hasColors = !!(f.colors && Object.keys(f.colors).length)
+    const hasTarget = !!(f.target && (f.type === 'link' || f.type === 'list'))
+    if (!hasOpts && !hasColors && !hasTarget) {
+      map[f.name] = f.type
+    } else {
+      map[f.name] = {
+        type: f.type,
+        ...(hasOpts ? { options: f.options } : {}),
+        ...(hasColors ? { colors: f.colors } : {}),
+        ...(hasTarget ? { target: f.target } : {})
+      }
+    }
+  }
   return map
 }
 
@@ -140,4 +179,25 @@ export function fieldsForNote(noteTags: string[], index: Map<string, Supertag>):
     for (const f of resolveFields(st.tag, index)) if (!byName.has(f.name)) byName.set(f.name, f)
   }
   return [...byName.values()]
+}
+
+/**
+ * The instance template carried by a definition note's body, or '' when it has
+ * none. `body` is the note with its frontmatter already stripped.
+ */
+export function templateBody(body: string, tagName: string): string {
+  const lines = body.replace(/^\s*\n/, '').split('\n')
+  const h = lines[0]?.match(/^#\s+(.+?)\s*$/)
+  if (h && normTag(h[1]) === normTag(tagName)) lines.shift()
+  // Only blank LINES are trimmed: a trailing "- [ ] " keeps its space, so the caret
+  // lands after the checkbox rather than against it.
+  return lines.join('\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '')
+}
+
+/** Own body first, then each ancestor's (nearest first): the most specific template wins. */
+export function templateChain(tag: string, index: Map<string, Supertag>, seen = new Set<string>()): Supertag[] {
+  const st = index.get(normTag(tag))
+  if (!st || seen.has(st.tag)) return []
+  seen.add(st.tag)
+  return [st, ...st.extends.flatMap((p) => templateChain(p, index, seen))]
 }

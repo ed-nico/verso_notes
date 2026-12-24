@@ -1,9 +1,31 @@
+import {
+  Bold,
+  Italic,
+  Strikethrough,
+  Highlighter,
+  Code,
+  Brackets,
+  Heading1,
+  Heading2,
+  Heading3,
+  List,
+  ListOrdered,
+  SquareCheck,
+  Quote
+} from 'lucide-react'
 import { useFormatter, type Formatter } from '../lib/formatbus'
 
+const HEADINGS = [Heading1, Heading2, Heading3] as const
+
 /**
- * The Word-style formatting bar. It writes the markdown for you on the focused
- * block; mousedown is swallowed so clicks never steal focus or selection from
- * the textarea it's about to act on.
+ * The formatting bar. It writes the markdown for you on the focused block;
+ * mousedown is swallowed so clicks never steal focus or selection from the
+ * textarea it's about to act on.
+ *
+ * It only SHOWS while a line is being edited: a bar of disabled buttons over a
+ * note you're reading is clutter (⌘B/⌘I/⌘E work regardless). It floats in a
+ * zero-height sticky dock rather than taking a row of the layout, so appearing
+ * and disappearing never shifts the text under the caret.
  *
  * Pass `fmt` to bind it to one editor (a normal note renders its own). Omit it
  * and the bar follows the focused editor via formatbus — which is how the
@@ -20,76 +42,72 @@ export function FormatBar({ fmt: bound }: { fmt?: Formatter | null }): React.JSX
     (k: 1 | 2 | 3 | 'bullet' | 'ordered' | 'task' | 'quote') =>
     (): void =>
       fmt?.setBlockKind(k)
+  const btn = (on: boolean): string => 'fmt-btn' + (on ? ' on' : '')
 
   return (
-    <div
-      className="fmt-bar"
-      title={canFmt ? undefined : 'Click into a line of text to enable formatting'}
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      <button className="fmt-btn fmt-bold" title="Bold (⌘B)" disabled={!canFmt} onClick={apply('**')}>
-        B
-      </button>
-      <button className="fmt-btn fmt-italic" title="Italic (⌘I)" disabled={!canFmt} onClick={apply('_')}>
-        I
-      </button>
-      <button className="fmt-btn fmt-strike" title="Strikethrough" disabled={!canFmt} onClick={apply('~~')}>
-        S
-      </button>
-      <button className="fmt-btn fmt-hl" title="Highlight" disabled={!canFmt} onClick={apply('==')}>
-        A
-      </button>
-      <button className="fmt-btn fmt-mono" title="Inline code (⌘E)" disabled={!canFmt} onClick={apply('`')}>
-        {'</>'}
-      </button>
-      <button className="fmt-btn fmt-mono" title="Wikilink" disabled={!canFmt} onClick={apply('[[', ']]')}>
-        {'[[ ]]'}
-      </button>
-      <span className="fmt-sep" />
-      {([1, 2, 3] as const).map((n) => (
-        <button
-          key={n}
-          className={'fmt-btn' + (block?.type === 'heading' && block.level === n ? ' on' : '')}
-          title={`Heading ${n}`}
-          disabled={!canFmt}
-          onClick={kind(n)}
-        >
-          H{n}
+    <div className="fmt-dock">
+      <div
+        className={'fmt-bar' + (canFmt ? '' : ' idle')}
+        aria-hidden={!canFmt}
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        <button className="fmt-btn" title="Bold (⌘B)" disabled={!canFmt} onClick={apply('**')}>
+          <Bold />
         </button>
-      ))}
-      <span className="fmt-sep" />
-      <button
-        className={'fmt-btn' + (block?.type === 'bullet' && !block.ordered ? ' on' : '')}
-        title="Bulleted list"
-        disabled={!canFmt}
-        onClick={kind('bullet')}
-      >
-        •
-      </button>
-      <button
-        className={'fmt-btn' + (block?.type === 'bullet' && block.ordered ? ' on' : '')}
-        title="Numbered list"
-        disabled={!canFmt}
-        onClick={kind('ordered')}
-      >
-        1.
-      </button>
-      <button
-        className={'fmt-btn' + (block?.type === 'task' ? ' on' : '')}
-        title="To-do (⌘↩)"
-        disabled={!canFmt}
-        onClick={kind('task')}
-      >
-        ☐
-      </button>
-      <button
-        className={'fmt-btn' + (block?.type === 'quote' ? ' on' : '')}
-        title="Quote"
-        disabled={!canFmt}
-        onClick={kind('quote')}
-      >
-        ❝
-      </button>
+        <button className="fmt-btn" title="Italic (⌘I)" disabled={!canFmt} onClick={apply('_')}>
+          <Italic />
+        </button>
+        <button className="fmt-btn" title="Strikethrough" disabled={!canFmt} onClick={apply('~~')}>
+          <Strikethrough />
+        </button>
+        <button className="fmt-btn" title="Highlight" disabled={!canFmt} onClick={apply('==')}>
+          <Highlighter />
+        </button>
+        <button className="fmt-btn" title="Inline code (⌘E)" disabled={!canFmt} onClick={apply('`')}>
+          <Code />
+        </button>
+        <button className="fmt-btn" title="Wikilink" disabled={!canFmt} onClick={apply('[[', ']]')}>
+          <Brackets />
+        </button>
+        <span className="fmt-sep" />
+        {([1, 2, 3] as const).map((n) => {
+          const Icon = HEADINGS[n - 1]
+          return (
+            <button
+              key={n}
+              className={btn(block?.type === 'heading' && block.level === n)}
+              title={`Heading ${n}`}
+              disabled={!canFmt}
+              onClick={kind(n)}
+            >
+              <Icon />
+            </button>
+          )
+        })}
+        <span className="fmt-sep" />
+        <button
+          className={btn(block?.type === 'bullet' && !block.ordered)}
+          title="Bulleted list"
+          disabled={!canFmt}
+          onClick={kind('bullet')}
+        >
+          <List />
+        </button>
+        <button
+          className={btn(block?.type === 'bullet' && !!block.ordered)}
+          title="Numbered list"
+          disabled={!canFmt}
+          onClick={kind('ordered')}
+        >
+          <ListOrdered />
+        </button>
+        <button className={btn(block?.type === 'task')} title="To-do (⌘↩)" disabled={!canFmt} onClick={kind('task')}>
+          <SquareCheck />
+        </button>
+        <button className={btn(block?.type === 'quote')} title="Quote" disabled={!canFmt} onClick={kind('quote')}>
+          <Quote />
+        </button>
+      </div>
     </div>
   )
 }

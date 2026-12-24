@@ -1,6 +1,5 @@
 import { createContext, useContext } from 'react'
 import { useStore } from '../store'
-import { resolveTarget } from '../lib/links'
 import { renderNote, type InlineOpts } from './NotePreview'
 
 /**
@@ -20,23 +19,18 @@ import { renderNote, type InlineOpts } from './NotePreview'
 const EmbedChain = createContext<readonly string[]>([])
 
 export function NoteEmbed({ raw, host }: { raw: string; host?: string }): React.JSX.Element {
-  const files = useStore((s) => s.files)
-  const index = useStore((s) => s.index)
+  useStore((s) => s.fileResolver)
+  useStore((s) => s.index)
+  const resolveLink = useStore((s) => s.resolveLink)
   const parsed = useStore((s) => s.parsed)
   const openNote = useStore((s) => s.openNote)
   const openInSidePane = useStore((s) => s.openInSidePane)
   const openTag = useStore((s) => s.openTag)
-  // The text is read through getState rather than subscribed to: `texts` is mutated
-  // in place on the typing hot path, so a selector on it never fires. `textsTick`
-  // is the subscription that does, and it re-renders this with the current text.
-  useStore((s) => s.textsTick)
 
-  // `host` is the note doing the embedding. Without it in the chain, `![[Self]]`
-  // inside a note would happily render that note inside itself.
   const outer = useContext(EmbedChain)
   const chain = host && !outer.includes(host) ? [...outer, host] : outer
-  const paths = files.map((f) => f.path)
-  const path = resolveTarget(raw, paths) ?? index.resolvePath(raw)
+  const path = resolveLink(raw)
+  useStore((s) => (path ? s.texts[path] : undefined))
 
   if (!path) {
     return (
@@ -58,14 +52,12 @@ export function NoteEmbed({ raw, host }: { raw: string; host?: string }): React.
   const name = parsed[path]?.name ?? path.replace(/\.md$/i, '')
   const text = useStore.getState().texts[path]
   const opts: InlineOpts = {
-    isResolved: (r) => (resolveTarget(r, paths) ?? index.resolvePath(r)) !== null,
+    isResolved: (r) => resolveLink(r) !== null,
     onNavigate: (r, side) => {
-      const target = resolveTarget(r, paths) ?? index.resolvePath(r)
+      const target = resolveLink(r)
       if (target) (side ? openInSidePane : openNote)(target)
     },
     onTag: openTag,
-    // A hover preview of a link inside an embed of the note you're already looking
-    // at is one layer of popup too many.
     noPreview: true
   }
 

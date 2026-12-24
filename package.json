@@ -1,6 +1,6 @@
 {
   "name": "verso",
-  "version": "0.2.13",
+  "version": "0.2.18",
   "//desktopName": "Pairs with linux.syncDesktopName in electron-builder.yml — without it Linux desktops can't associate running windows with the .desktop entry (wrong taskbar icon / no grouping).",
   "desktopName": "verso.desktop",
   "description": "A local-first note app: a mesh of Obsidian and Logseq, built on Markdown.",
@@ -30,6 +30,7 @@
   "dependencies": {
     "chokidar": "^4.0.3",
     "dictionary-en": "^4.0.0",
+    "lucide-react": "^1.79.0",
     "nspell": "^2.1.5"
   },
   "devDependencies": {

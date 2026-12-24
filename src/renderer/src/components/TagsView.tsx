@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
 import {
   buildSupertagIndex,
@@ -6,19 +6,125 @@ import {
   normTag,
   resolveFields,
   supertagsFromParsed,
+  templateChain,
   type FieldDef,
   type FieldType,
   type Supertag
 } from '../lib/supertags'
+import { OPTION_COLORS, seedColors, type OptionColor } from '../lib/propColors'
+import { OptionChip } from './SelectChip'
 import { VaultLoadingNote } from './VaultLoading'
+import { BaseView } from './BaseView'
+import { newBase, normalizeBases, patchBase, type Base } from '../lib/bases'
 
-/** Format a frontmatter value for an instance-table cell. */
-function fmtCell(v: unknown): string {
-  if (v === undefined || v === null || v === '') return '—'
-  if (Array.isArray(v)) return v.length ? v.join(', ') : '—'
-  if (typeof v === 'boolean') return v ? '✓' : '—'
-  if (typeof v === 'string') return v.replace(/^\[\[|\]\]$/g, '')
-  return String(v)
+/** Base keys that a tag page derives rather than stores: they come from the tag
+ *  itself, while `_view` holds how the instances are SHOWN (including reordered
+ *  columns and resized column widths). */
+const DERIVED = ['id', 'name', 'folder', 'tag', 'filters'] as const
+
+/** Interactive Select-option chips + colour palette inside SchemaEditor. */
+function SchemaSelectOptions({
+  options,
+  colors,
+  onChange
+}: {
+  options: string[]
+  colors?: Record<string, OptionColor>
+  onChange: (options: string[], colors: Record<string, OptionColor>) => void
+}): React.JSX.Element {
+  const [draft, setDraft] = useState('')
+  const [colorFor, setColorFor] = useState<string | null>(null)
+  const popRef = useRef<HTMLDivElement>(null)
+  const seeded = useMemo(() => seedColors(options, colors ?? {}), [options, colors])
+
+  useEffect(() => {
+    if (!colorFor) return
+    const onDown = (e: MouseEvent): void => {
+      if (!popRef.current?.contains(e.target as Node)) setColorFor(null)
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [colorFor])
+
+  const addOpt = (raw: string): void => {
+    const parts = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!parts.length) return
+    const next = [...options]
+    for (const p of parts) if (!next.includes(p)) next.push(p)
+    onChange(next, seedColors(next, seeded))
+    setDraft('')
+  }
+
+  const removeOpt = (opt: string): void => {
+    const next = options.filter((o) => o !== opt)
+    const nextColors = seedColors(next, seeded)
+    onChange(next, nextColors)
+    if (colorFor === opt) setColorFor(null)
+  }
+
+  return (
+    <div className="st-select-opts">
+      {options.map((o) => (
+        <span className="st-opt-wrap" key={o}>
+          <button
+            type="button"
+            className="st-opt-btn"
+            title="Click to change colour"
+            onClick={() => setColorFor((cur) => (cur === o ? null : o))}
+          >
+            <OptionChip value={o} color={seeded[o]} />
+          </button>
+          <button
+            type="button"
+            className="prop-tag-x"
+            title="Remove option"
+            onClick={() => removeOpt(o)}
+          >
+            ✕
+          </button>
+          {colorFor === o && (
+            <div className="st-opt-palette" ref={popRef}>
+              {OPTION_COLORS.map((c) => (
+                <button
+                  type="button"
+                  key={c}
+                  className={'opt-sw' + (seeded[o] === c ? ' on' : '')}
+                  data-color={c}
+                  title={c}
+                  onClick={() => {
+                    onChange(options, { ...seeded, [o]: c })
+                    setColorFor(null)
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </span>
+      ))}
+      <input
+        className="st-opt-in"
+        value={draft}
+        placeholder={options.length === 0 ? 'add option…' : '＋ option'}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ',') {
+            if (draft.trim()) {
+              e.preventDefault()
+              addOpt(draft)
+            }
+          } else if (e.key === 'Backspace' && draft === '' && options.length > 0) {
+            removeOpt(options[options.length - 1])
+          }
+        }}
+        onBlur={() => {
+          if (draft.trim()) addOpt(draft)
+        }}
+      />
+    </div>
+  )
 }
 
 /**
@@ -42,6 +148,8 @@ function SchemaEditor({
   const setSupertagFields = useStore((s) => s.setSupertagFields)
   const createSupertag = useStore((s) => s.createSupertag)
   const removeSupertag = useStore((s) => s.removeSupertag)
+  const setSupertagExtends = useStore((s) => s.setSupertagExtends)
+  const openNote = useStore((s) => s.openNote)
   const [name, setName] = useState('')
   const [type, setType] = useState<FieldType>('text')
 
@@ -49,6 +157,10 @@ function SchemaEditor({
   const resolved = st ? resolveFields(st.tag, index) : []
   const ownNames = new Set(own.map((f) => f.name))
   const inherited = resolved.filter((f) => !ownNames.has(f.name))
+  const allSupertags = useMemo(
+    () => [...index.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    [index]
+  )
 
   const save = (fields: FieldDef[]): void => {
     if (st) void setSupertagFields(st.path, fields)
@@ -56,7 +168,7 @@ function SchemaEditor({
   const addField = (): void => {
     const n = name.trim()
     if (!n || own.some((f) => f.name === n)) return
-    const next = [...own, { name: n, type, options: type === 'select' ? [] : undefined }]
+    const next: FieldDef[] = [...own, { name: n, type, options: type === 'select' ? [] : undefined }]
     // No definition note yet → create it first, then write the schema to it.
     const write = st
       ? setSupertagFields(st.path, next)
@@ -65,9 +177,6 @@ function SchemaEditor({
     setName('')
     setType('text')
   }
-  /** Delete the definition note. Spell out the consequence, which differs sharply:
-   *  with no instances the tag disappears entirely; with instances it survives,
-   *  untyped, and the field VALUES already in those notes stay as plain properties. */
   const removeSchema = (): void => {
     if (!st) return
     const msg =
@@ -82,12 +191,31 @@ function SchemaEditor({
     save(own.map((f, k) => (k === i ? { ...f, ...patch } : f)))
   const removeField = (i: number): void => save(own.filter((_, k) => k !== i))
 
+  const parents = st?.extends ?? []
+  const parentSet = new Set(parents.map(normTag))
+  const candidates = st
+    ? allSupertags.filter(
+        (c) =>
+          c.tag !== st.tag &&
+          !parentSet.has(c.tag) &&
+          !templateChain(c.tag, index).some((a) => a.tag === st.tag)
+      )
+    : []
+
   return (
     <div className="st-editor">
       <div className="st-editor-head">
         Schema
-        {st && st.extends.length > 0 && <span className="st-extends">inherits {st.extends.join(', ')}</span>}
         {!st && <span className="st-extends">add a field to give this tag structure</span>}
+        {st && (
+          <button
+            className="st-template"
+            onClick={() => openNote(st.path)}
+            title={`Whatever you write in ${st.path} is copied into each new note tagged ${st.name}`}
+          >
+            Edit template
+          </button>
+        )}
         {st && (
           <button className="st-remove" onClick={removeSchema} title={`Delete ${st.path}`}>
             {instances === 0 ? 'Remove tag' : 'Remove schema'}
@@ -95,10 +223,42 @@ function SchemaEditor({
         )}
       </div>
 
+      {st && (parents.length > 0 || candidates.length > 0) && (
+        <div className="st-extends-row">
+          <span className="st-extends-label">Inherits from</span>
+          {parents.map((p) => (
+            <span className="st-ext-chip" key={p}>
+              {index.get(normTag(p))?.name ?? p}
+              <button
+                title="Stop inheriting"
+                onClick={() => void setSupertagExtends(st.path, parents.filter((x) => x !== p))}
+              >
+                ✕
+              </button>
+            </span>
+          ))}
+          {candidates.length > 0 && (
+            <select
+              className="st-field-type-sel"
+              value=""
+              onChange={(e) => e.target.value && void setSupertagExtends(st.path, [...parents, e.target.value])}
+            >
+              <option value="">＋ tag…</option>
+              {candidates.map((c) => (
+                <option key={c.tag} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+
       {inherited.map((f) => (
         <div className="st-field inherited" key={'inh:' + f.name}>
           <span className="st-field-name">{f.name}</span>
           <span className="st-field-type">{f.type}</span>
+          {f.target && <span className="st-field-from">→ #{f.target}</span>}
           <span className="st-field-from">inherited</span>
         </div>
       ))}
@@ -109,7 +269,15 @@ function SchemaEditor({
           <select
             className="st-field-type-sel"
             value={f.type}
-            onChange={(e) => updateField(i, { type: e.target.value as FieldType })}
+            onChange={(e) => {
+              const nextType = e.target.value as FieldType
+              updateField(i, {
+                type: nextType,
+                options: nextType === 'select' ? (f.options ?? []) : undefined,
+                colors: nextType === 'select' ? f.colors : undefined,
+                target: nextType === 'link' || nextType === 'list' ? f.target : undefined
+              })
+            }}
           >
             {FIELD_TYPES.map((t) => (
               <option key={t} value={t}>
@@ -118,14 +286,26 @@ function SchemaEditor({
             ))}
           </select>
           {f.type === 'select' && (
-            <input
-              className="st-field-opts"
-              defaultValue={(f.options ?? []).join(', ')}
-              placeholder="option, option…"
-              onBlur={(e) =>
-                updateField(i, { options: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })
-              }
+            <SchemaSelectOptions
+              options={f.options ?? []}
+              colors={f.colors}
+              onChange={(options, colors) => updateField(i, { options, colors })}
             />
+          )}
+          {(f.type === 'link' || f.type === 'list') && allSupertags.length > 0 && (
+            <select
+              className="st-field-type-sel st-target-sel"
+              value={f.target ?? ''}
+              title="Restrict picker to notes carrying this tag"
+              onChange={(e) => updateField(i, { target: e.target.value || undefined })}
+            >
+              <option value="">Any note</option>
+              {allSupertags.map((s) => (
+                <option key={s.tag} value={s.name}>
+                  → #{s.name}
+                </option>
+              ))}
+            </select>
           )}
           <button className="st-field-del" title="Remove field" onClick={() => removeField(i)}>
             ✕
@@ -161,7 +341,10 @@ export function TagsView(): React.JSX.Element {
   const activeTag = useStore((s) => s.activeTag)
   const openTag = useStore((s) => s.openTag)
   const openNote = useStore((s) => s.openNote)
+  const openInSidePane = useStore((s) => s.openInSidePane)
+  const previewInSidePane = useStore((s) => s.previewInSidePane)
   const createSupertag = useStore((s) => s.createSupertag)
+  const setSupertagView = useStore((s) => s.setSupertagView)
   const [creating, setCreating] = useState(false)
 
   const stIndex = useMemo(() => buildSupertagIndex(supertagsFromParsed(parsed)), [parsed])
@@ -171,14 +354,8 @@ export function TagsView(): React.JSX.Element {
     for (const n of Object.values(parsed)) {
       for (const t of n.tags) counts.set(t, (counts.get(t) ?? 0) + 1)
     }
-    // A supertag exists because its note under Tags/ says so, NOT because a note
-    // carries it — the definition note doesn't tag itself. Without this a freshly
-    // created supertag is invisible here until something is tagged with it, which
-    // is exactly when you most need to find it (to give it a schema).
     const seen = new Set([...counts.keys()].map(normTag))
     for (const tag of stIndex.keys()) if (!seen.has(tag)) counts.set(tag, 0)
-    // Supertags first, then by use, then alphabetically — an unused supertag would
-    // otherwise sink below every casual #tag.
     const rank = (t: string): number => (stIndex.has(normTag(t)) ? 0 : 1)
     return [...counts.entries()].sort(
       (a, b) => rank(a[0]) - rank(b[0]) || b[1] - a[1] || a[0].localeCompare(b[0])
@@ -195,12 +372,49 @@ export function TagsView(): React.JSX.Element {
       .sort((a, b) => a.name.localeCompare(b.name))
   }, [parsed, activeTag])
 
-  // Columns for the instance table = the supertag's resolved fields.
-  const fields = activeSupertag ? resolveFields(activeSupertag.tag, stIndex) : []
+  const fields = useMemo(
+    () => (activeSupertag ? resolveFields(activeSupertag.tag, stIndex) : []),
+    [activeSupertag, stIndex]
+  )
+  const savedView = activeSupertag ? parsed[activeSupertag.path]?.frontmatter._view : undefined
+  const tagBase = useMemo<Base | null>(() => {
+    if (!activeSupertag) return null
+    const saved =
+      savedView && typeof savedView === 'object' && !Array.isArray(savedView)
+        ? (savedView as Partial<Base>)
+        : {}
+    const computedCols = [
+      ...(Array.isArray(saved.rollups) ? saved.rollups.map((r) => r.name).filter(Boolean) : []),
+      ...(Array.isArray(saved.formulas) ? saved.formulas.map((f) => f.name).filter(Boolean) : [])
+    ]
+    const allowedCols = ['name', ...fields.map((f) => f.name), ...computedCols]
+    const savedCols = Array.isArray(saved.columns)
+      ? saved.columns.filter((c) => allowedCols.includes(c))
+      : []
+    const mergedCols = [...savedCols, ...allowedCols.filter((c) => !savedCols.includes(c))]
+    return normalizeBases([
+      {
+        ...newBase(activeSupertag.name),
+        ...saved,
+        id: 'tag:' + activeSupertag.tag,
+        name: activeSupertag.name,
+        folder: '',
+        tag: activeSupertag.tag,
+        filters: [],
+        columns: mergedCols
+      }
+    ])[0]
+  }, [activeSupertag, savedView, fields])
+  const patchTagBase = (p: Partial<Base>): void => {
+    if (!tagBase || !activeSupertag) return
+    const next: Record<string, unknown> = { ...patchBase(tagBase, p) }
+    for (const k of DERIVED) delete next[k]
+    void setSupertagView(activeSupertag.path, JSON.parse(JSON.stringify(next)))
+  }
 
   return (
     <div className="scroll-area">
-      <div className="doc tags-doc">
+      <div className={'doc tags-doc' + (tagBase ? ' has-base' : '')}>
         <VaultLoadingNote what="Tag counts are still climbing." />
         <h1>Tags</h1>
         {tags.length === 0 && (
@@ -215,7 +429,11 @@ export function TagsView(): React.JSX.Element {
           {tags.map(([tag, count]) => (
             <button
               key={tag}
-              className={'tag-chip' + (activeTag === tag ? ' active' : '') + (isSupertag(tag) ? ' supertag' : '')}
+              className={
+                'tag-chip' +
+                (activeTag !== null && normTag(activeTag) === normTag(tag) ? ' active' : '') +
+                (isSupertag(tag) ? ' supertag' : '')
+              }
               onClick={() => openTag(tag)}
             >
               {isSupertag(tag) ? '▤ ' : '#'}
@@ -229,11 +447,10 @@ export function TagsView(): React.JSX.Element {
               placeholder="tag name"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
-                  // Stay on this page and select the new tag, so its schema editor is
-                  // right there. Opening the definition note instead (the default)
-                  // landed you on a blank page with no way to add a field.
-                  const name = e.currentTarget.value
-                  void createSupertag(name, { open: false }).then(() => openTag(normTag(name)))
+                  const val = e.currentTarget.value.trim()
+                  if (val) {
+                    void createSupertag(val, { open: false }).then(() => openTag(normTag(val)))
+                  }
                   setCreating(false)
                 } else if (e.key === 'Escape') setCreating(false)
               }}
@@ -258,30 +475,18 @@ export function TagsView(): React.JSX.Element {
           <div className="tag-notes">
             <h3 className="tag-notes-head">
               {activeSupertag ? '▤ ' : '#'}
-              {activeTag} <span className="todo-count">{notes.length}</span>
+              {activeSupertag?.name ?? activeTag} <span className="todo-count">{notes.length}</span>
             </h3>
 
-            {activeSupertag && fields.length > 0 ? (
-              <table className="st-instances">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    {fields.map((f) => (
-                      <th key={f.name}>{f.name.replace(/_/g, ' ')}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {notes.map((n) => (
-                    <tr key={n.path} onClick={() => openNote(n.path)} title={n.path}>
-                      <td className="st-cell-name">{n.name}</td>
-                      {fields.map((f) => (
-                        <td key={f.name}>{fmtCell(n.frontmatter[f.name])}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {tagBase ? (
+              <BaseView
+                base={tagBase}
+                fieldDefs={fields}
+                openNote={openNote}
+                openInSide={previewInSidePane}
+                addSidePane={openInSidePane}
+                onPatch={patchTagBase}
+              />
             ) : (
               notes.map((n) => (
                 <div key={n.path} className="tag-note" onClick={() => openNote(n.path)} title={n.path}>

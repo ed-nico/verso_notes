@@ -75,7 +75,7 @@
  */
 import { frontmatterTags, parseFrontmatter } from './frontmatter'
 import { isValidISO, parseLooseDate, dailyDateOf } from './dates'
-import { parseTarget } from './links'
+import { parseTarget, splitWikiLink } from './links'
 import { codeRanges, inRanges } from './md'
 import { TAG_RE } from './parse'
 
@@ -203,7 +203,7 @@ export interface QueryResult {
 
 const WIKI_RE = /\[\[([^\]\n]+?)\]\]/g
 const ANCHOR_RE = /\s\^([A-Za-z0-9][A-Za-z0-9-]*)\s*$/
-const TASK_RE = /^\s*([-*+])\s+\[([ xX])\]\s+/
+const TASK_RE = /^\s*([-*+]|\d+[.)])\s+\[([ xX])\]\s+/
 
 export function parseQuery(raw: string): QuerySpec {
   // Pull [[Page Name]] out first (they may contain spaces), keeping a possible
@@ -448,7 +448,7 @@ function scanBlocksUncached(path: string, name: string, text: string): QueryBloc
     }
     WIKI_RE.lastIndex = 0
     while ((m = WIKI_RE.exec(raw))) {
-      if (!inRanges(lineStart + m.index, skip)) links.push(parseTarget(m[1].split('|')[0]).page.toLowerCase())
+      if (!inRanges(lineStart + m.index, skip)) links.push(parseTarget(splitWikiLink(m[1]).linkPart).page.toLowerCase())
     }
     out.push({
       path,
@@ -505,6 +505,56 @@ function matchAtom(b: QueryBlock, a: Atom): boolean {
     }
     case 'term':
       return b.text.toLowerCase().includes(a.value)
+  }
+}
+
+/**
+ * A cheap NECESSARY condition for a note to hold any match, read from what the
+ * index already has (parsed tags/links/frontmatter, raw text) — so a query only
+ * builds blocks (a YAML parse + a line scan each) for notes that could match,
+ * instead of for the whole vault on its first run.
+ *
+ * Only POSITIVE tag / link / prop / word atoms are checked; anything else passes.
+ * Each is a superset of the block-level test: a block's tags/links come from its
+ * note's, its props ARE the note's, and its text is a slice of the note's.
+ */
+export function notePrefilter(
+  spec: QuerySpec
+): (
+  note: { path?: string; name?: string; tags: string[]; links: { raw: string }[]; frontmatter: Record<string, unknown> },
+  text: string
+) => boolean {
+  if (spec.empty || !spec.groups.length) return () => true
+  const groups = spec.groups.map((g) => g.atoms.filter((a) => !a.negated))
+  if (groups.some((g) => g.length === 0)) return () => true // a group with nothing to require
+  return (note, text) => {
+    let lower: string | null = null
+    let nameLower: string | null = null
+    let tags: string[] | null = null
+    let links: Set<string> | null = null
+    let keys: string[] | null = null
+    return groups.some((atoms) =>
+      atoms.every((a) => {
+        switch (a.kind) {
+          case 'tag':
+            tags ??= [...new Set([...note.tags, ...frontmatterTags(note.frontmatter)].map((t) => t.toLowerCase()))]
+            return tags.some((t) => tagMatches(t, a.value))
+          case 'link':
+            links ??= new Set(note.links.map((l) => parseTarget(l.raw).page.toLowerCase()))
+            return links.has(a.value)
+          case 'prop':
+            keys ??= Object.keys(note.frontmatter).map((k) => k.toLowerCase())
+            return keys.includes(a.propKey ?? '')
+          case 'term':
+            nameLower ??= (note.name ?? '').toLowerCase()
+            if (nameLower.includes(a.value)) return true
+            lower ??= text.toLowerCase()
+            return lower.includes(a.value)
+          default:
+            return true
+        }
+      })
+    )
   }
 }
 

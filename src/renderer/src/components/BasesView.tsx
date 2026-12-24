@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useStore } from '../store'
-import { newBase, type Base, type Filter, type FilterOp } from '../lib/bases'
-import { BaseView, baseRows, cellValue, label } from './BaseView'
+import { newBase, patchBase, type Base, type Filter, type FilterOp } from '../lib/bases'
+import { BaseView, baseRows, cellValue, label, type Row } from './BaseView'
 import { VaultLoadingNote } from './VaultLoading'
 
 const BUILTINS = ['name', 'cover', 'tags', 'backlinks']
@@ -21,7 +21,7 @@ export function BasesView(): React.JSX.Element {
 
   const active = bases.find((b) => b.id === activeId) ?? null
   const patch = (p: Partial<Base>): void => {
-    if (active) setBases(bases.map((b) => (b.id === active.id ? { ...b, ...p } : b)))
+    if (active) setBases(bases.map((b) => (b.id === active.id ? patchBase(b, p) : b)))
   }
   const create = (): void => {
     const b = newBase(`Base ${bases.length + 1}`)
@@ -43,10 +43,13 @@ export function BasesView(): React.JSX.Element {
   // actually present in the selected folder (everything when no folder is chosen).
   const inFolder = (p: string): boolean => !folder || p === folder || p.startsWith(folder + '/')
 
-  // Top-level folders only (selecting one still includes everything nested beneath it).
+  // All folder paths (including nested subfolders like Projects/Active).
   const allFolders = useMemo(() => {
     const set = new Set<string>()
-    for (const n of Object.values(parsed)) if (n.path.includes('/')) set.add(n.path.split('/')[0])
+    for (const n of Object.values(parsed)) {
+      const parts = n.path.split('/')
+      for (let i = 1; i < parts.length; i++) set.add(parts.slice(0, i).join('/'))
+    }
     return [...set].sort()
   }, [parsed])
   const allTags = useMemo(() => {
@@ -65,9 +68,11 @@ export function BasesView(): React.JSX.Element {
   // Frontmatter keys excluding the built-in pseudo-columns, so e.g. a `tags:` property
   // doesn't render a second "Tags" option alongside the built-in one.
   const userFmKeys = allFmKeys.filter((k) => !BUILTINS.includes(k))
-  const filterKeys = ['name', 'tags', 'backlinks', ...userFmKeys]
-  const cols = active ? active.columns : []
-  const groupable = cols.filter((c) => c !== 'cover')
+  const computedKeys = [
+    ...(active?.rollups ?? []).map((r) => r.name),
+    ...(active?.formulas ?? []).map((f) => f.name)
+  ].filter((k) => k && !BUILTINS.includes(k) && !userFmKeys.includes(k))
+  const filterKeys = ['name', 'tags', 'backlinks', ...userFmKeys, ...computedKeys]
   const hasAgg = active ? Object.values(active.aggregates).some((a) => a && a !== 'none') : false
 
   const toggleColumn = (key: string): void => {
@@ -90,8 +95,11 @@ export function BasesView(): React.JSX.Element {
       const s = String(v ?? '')
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
     }
-    const csvCell = (r: { tags: string[]; path: string; name: string; backlinks: number; fm: Record<string, unknown> }, c: string): string =>
-      c === 'tags' ? r.tags.map((t) => '#' + t).join('; ') : String(cellValue(r, c) ?? '')
+    const csvCell = (r: Row, c: string): string => {
+      if (c === 'tags') return r.tags.map((t) => '#' + t).join('; ')
+      const v = cellValue(r, c)
+      return Array.isArray(v) ? v.join('; ') : String(v ?? '')
+    }
     const header = active.columns.map(label).join(',')
     const lines = baseRows(active, parsed, index).map((r) => active.columns.map((c) => esc(csvCell(r, c))).join(','))
     const csv = [header, ...lines].join('\n')
@@ -127,17 +135,6 @@ export function BasesView(): React.JSX.Element {
           </div>
           {active && (
             <div className="bases-actions">
-              <div className="seg">
-                <button className={'seg-btn' + (active.layout === 'table' ? ' active' : '')} onClick={() => patch({ layout: 'table' })}>
-                  ▤ Table
-                </button>
-                <button className={'seg-btn' + (active.layout === 'gallery' ? ' active' : '')} onClick={() => patch({ layout: 'gallery' })}>
-                  ▦ Gallery
-                </button>
-                <button className={'seg-btn' + (active.layout === 'board' ? ' active' : '')} onClick={() => patch({ layout: 'board' })}>
-                  ▥ Board
-                </button>
-              </div>
               <button className="btn-sm" onClick={exportCsv} title="Export visible rows as CSV">
                 ↓ CSV
               </button>
@@ -153,7 +150,7 @@ export function BasesView(): React.JSX.Element {
 
         {!active && (
           <div className="bases-empty">
-            <p>Bases are saved views over your notes — filter by folder, tag or property, pick columns, group, total numeric columns, and show as a table or a gallery. Embed one in any note with <code>{'{{base Name limit:5}}'}</code>.</p>
+            <p>Bases are saved views over your notes — filter by folder, tag or property, pick columns, group, total numeric columns, and show it as a table, gallery, board or calendar — add view tabs to keep several. Embed one in any note with <code>{'{{base Name limit:5}}'}</code>.</p>
             <button className="btn" onClick={create}>
               Create a base
             </button>
@@ -184,19 +181,10 @@ export function BasesView(): React.JSX.Element {
                 ))}
               </select>
             </label>
-            <label className="base-field">
-              <span>Group by</span>
-              <select className="prop-input" value={active.groupKey} onChange={(e) => patch({ groupKey: e.target.value })}>
-                <option value="">No grouping</option>
-                {groupable.map((k) => (
-                  <option key={k} value={k}>{label(k)}</option>
-                ))}
-              </select>
-            </label>
             <div className="base-field base-cols-field">
               <span>Columns</span>
               <div className="base-cols">
-                {[...BUILTINS, ...userFmKeys].map((k) => (
+                {[...BUILTINS, ...userFmKeys, ...computedKeys].map((k) => (
                   <label key={k} className="base-col-opt">
                     <input type="checkbox" checked={active.columns.includes(k)} onChange={() => toggleColumn(k)} />
                     {label(k)}

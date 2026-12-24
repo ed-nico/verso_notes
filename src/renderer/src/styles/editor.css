@@ -10,6 +10,7 @@
 .outliner {
   font-size: inherit;
   line-height: 1.6;
+  font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1;
 }
 
 .ol-breadcrumb {
@@ -33,11 +34,14 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  padding: 7px 9px;
-  background: var(--bg-panel);
+  padding: 7px 10px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-sm);
+  border-radius: 10px;
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  animation: float-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .find-input {
   background: var(--bg);
@@ -93,32 +97,55 @@
   padding: 0 1px;
 }
 
-/* Word-style formatting toolbar: sticks to the top of the editor's scroll viewport.
-   Buttons act on the focused block's textarea selection (see BlockEditor's applyInline). */
-.fmt-bar {
+/* Formatting toolbar: a floating pill that appears only while a block is being
+   edited (FormatBar adds .idle otherwise). The dock is a ZERO-HEIGHT sticky strip,
+   so the bar never takes a row of the layout — showing it can't shift the text —
+   and the bar hangs above the dock's line (translateY -100%), which is why the
+   dock's sticky offset is the bar's height plus the gap it keeps from the top.
+   Buttons act on the focused block's textarea selection (see applyInline). */
+.fmt-dock {
   position: sticky;
-  top: 8px;
+  top: 46px;
   z-index: 15;
+  height: 0;
+  display: flex;
+  /* flex-start, or the bar stretches to the dock's zero height. */
+  align-items: flex-start;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.fmt-bar {
+  pointer-events: auto;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 2px;
-  margin: 0 0 12px;
-  padding: 4px 10px;
-  background: var(--bg-panel);
+  gap: 1px;
+  padding: 3px 4px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
-  border-radius: 9px;
-  box-shadow: var(--shadow-sm);
+  border-radius: 10px;
+  box-shadow: var(--glass-edge), var(--shadow-md);
+  transform: translateY(calc(-100% - 10px));
+  transition: opacity 0.14s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.fmt-bar.idle {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(calc(-100% - 6px));
 }
 .fmt-btn {
-  min-width: 26px;
-  height: 24px;
-  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  color: var(--text);
-  font-size: 13px;
+  color: var(--text-dim);
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
@@ -127,38 +154,17 @@
   color: var(--text);
 }
 .fmt-btn:disabled {
-  opacity: 0.4;
   cursor: default;
 }
 .fmt-btn.on {
   color: var(--accent);
-  background: var(--bg-hover);
-}
-.fmt-bold {
-  font-weight: 700;
-}
-.fmt-italic {
-  font-style: italic;
-  font-family: Georgia, 'Times New Roman', serif;
-}
-.fmt-strike {
-  text-decoration: line-through;
-}
-.fmt-hl {
-  text-decoration: underline;
-  text-decoration-color: #ffd54f;
-  text-decoration-thickness: 3px;
-  text-underline-offset: 3px;
-}
-.fmt-mono {
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 11px;
+  background: var(--sel-bg);
 }
 .fmt-sep {
   width: 1px;
   height: 16px;
   background: var(--border);
-  margin: 0 4px;
+  margin: 0 3px;
   flex-shrink: 0;
 }
 
@@ -173,15 +179,31 @@ mark.tok-mark {
 .ol-fold {
   flex-shrink: 0;
   width: 16px;
-  font-size: 10px;
+  /* One text line tall, so the chevron centres on the first line of the block. */
+  height: calc(1.6em + 6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: transparent;
   cursor: pointer;
   user-select: none;
-  text-align: center;
-  margin-top: 7px;
   transition: color 0.1s;
 }
-.bl-row:hover .ol-fold {
+/* The chevron is two borders of a rotated square — no glyph, no SVG per row. */
+.ol-fold::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  transition: transform 0.12s ease;
+}
+.ol-fold.is-collapsed::before {
+  transform: rotate(-45deg);
+}
+.bl-row:hover .ol-fold,
+.ol-fold.is-collapsed {
   color: var(--text-faint);
 }
 .ol-fold:hover {
@@ -190,21 +212,24 @@ mark.tok-mark {
 
 .ol-bullet {
   flex-shrink: 0;
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--text-dim);
+  background: color-mix(in srgb, var(--text) 55%, transparent);
   /* Center the dot on the first text line: 3px rendered-padding + half the 1.6em line
-     box, minus half the dot's height. Tracks the editor font size via em. */
-  margin: calc(3px + 0.8em - 3.5px) 12px 0 3px;
+     box, minus half the dot's height. Tracks the editor font size via em. The 4px
+     left margin puts its centre at 23px, where BlockRow draws the child guide. */
+  margin: calc(3px + 0.8em - 3px) 12px 0 4px;
   cursor: pointer;
-  transition: box-shadow 0.1s, background 0.1s;
+  transition: box-shadow 0.12s, background 0.12s;
 }
 .ol-bullet:hover {
   background: var(--accent);
+  box-shadow: 0 0 0 4px var(--sel-bg);
 }
+/* Folded children: a soft halo, as in Logseq — "there's more under this". */
 .ol-bullet.has-hidden {
-  box-shadow: 0 0 0 4px var(--bg-hover);
+  box-shadow: 0 0 0 4px var(--fill-strong);
 }
 
 /* Drag-reorder drop indicator: a line at the target gap, indented to the drop depth. */
@@ -251,11 +276,91 @@ mark.tok-mark {
   font-weight: 600;
 }
 
-/* Task checkbox doubles as the line's marker (replaces the bullet dot). */
-.ol-checkbox {
+/* Tactile Things-style squircle checkbox (shared across outliner, Todos, Queries, Bases, Properties). */
+.ol-checkbox,
+.ui-check,
+.todo-item input[type='checkbox'],
+.queryview-row input[type='checkbox'],
+.hp-task input[type='checkbox'],
+.compile-section input[type='checkbox'],
+.prop-val input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
   flex-shrink: 0;
-  margin: 6px 9px 0 1px;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid color-mix(in srgb, var(--text-dim) 50%, transparent);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  display: inline-grid;
+  place-content: center;
   cursor: pointer;
+  position: relative;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    transform 0.1s ease;
+}
+.ol-checkbox::after,
+.ui-check::after,
+.todo-item input[type='checkbox']::after,
+.queryview-row input[type='checkbox']::after,
+.hp-task input[type='checkbox']::after,
+.compile-section input[type='checkbox']::after,
+.prop-val input[type='checkbox']::after {
+  content: '';
+  width: 4.5px;
+  height: 8.5px;
+  border-right: 1.85px solid #fff;
+  border-bottom: 1.85px solid #fff;
+  transform: translateY(-0.8px) rotate(45deg) scale(0.35);
+  opacity: 0;
+  transition:
+    transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1.18),
+    opacity 0.11s ease;
+}
+.ol-checkbox:hover,
+.ui-check:hover,
+.todo-item input[type='checkbox']:hover,
+.queryview-row input[type='checkbox']:hover,
+.hp-task input[type='checkbox']:hover,
+.compile-section input[type='checkbox']:hover,
+.prop-val input[type='checkbox']:hover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.ol-checkbox:active,
+.ui-check:active,
+.todo-item input[type='checkbox']:active,
+.queryview-row input[type='checkbox']:active {
+  transform: scale(0.91);
+}
+.ol-checkbox:checked,
+.ui-check:checked,
+.todo-item input[type='checkbox']:checked,
+.queryview-row input[type='checkbox']:checked,
+.hp-task input[type='checkbox']:checked,
+.compile-section input[type='checkbox']:checked,
+.prop-val input[type='checkbox']:checked {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+.ol-checkbox:checked::after,
+.ui-check:checked::after,
+.todo-item input[type='checkbox']:checked::after,
+.queryview-row input[type='checkbox']:checked::after,
+.hp-task input[type='checkbox']:checked::after,
+.compile-section input[type='checkbox']:checked::after,
+.prop-val input[type='checkbox']:checked::after {
+  opacity: 1;
+  transform: translateY(-0.8px) rotate(45deg) scale(1);
+}
+
+/* Task checkbox doubles as the line's marker (replaces the bullet dot).
+   Centered optically on the first 1.6em line box (+ 3px padding). */
+.ol-checkbox {
+  margin: calc(3px + 0.8em - 8px) 10px 0 1px;
 }
 
 .ol-content {
@@ -273,6 +378,9 @@ mark.tok-mark {
 }
 
 .ol-input {
+  /* The field grows with its text natively — see autoGrow in BlockEditor. */
+  field-sizing: content;
+  min-height: 1lh;
   background: transparent;
   border: none;
   outline: none;
@@ -313,6 +421,9 @@ mark.tok-mark {
 .ol-done {
   color: var(--text-faint);
   text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--text-faint) 55%, transparent);
+  text-decoration-thickness: 1px;
+  transition: color 0.14s ease;
 }
 
 .ol-ac {
@@ -324,11 +435,19 @@ mark.tok-mark {
   min-width: 340px;
   max-width: 560px;
   padding: 6px;
-  background: var(--bg-elevated);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--border);
   border-radius: 14px;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--glass-edge), var(--shadow-lg);
   overflow: hidden;
+  animation: float-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ol-ac.flip-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  margin-top: 0;
 }
 .ol-ac-item {
   display: flex;
@@ -442,50 +561,61 @@ mark.tok-mark {
   outline: none;
 }
 .bl-row.is-heading {
-  margin-top: 18px;
+  margin-top: 26px;
+  margin-bottom: 4px;
+}
+.bl-row.is-heading:has(.tok-h1) {
+  margin-top: 30px;
+  margin-bottom: 6px;
+}
+.bl-row.is-heading:has(.tok-h3),
+.bl-row.is-heading:has(.tok-h4) {
+  margin-top: 20px;
+  margin-bottom: 2px;
+}
+/* A leading `# Heading` that repeats the note's title (BlockEditor's isTitleDup).
+   Hidden only while not being edited, so arrowing up into it still works. */
+.bl-row.bl-title-dup {
+  display: none;
 }
 .bl-row.is-heading:first-child {
   margin-top: 0;
 }
-/* Headings: coloured + bold, modestly larger than body per level (h4+ stay body-size).
-   .ol-input and .ol-rendered must always share a size — the caret overlay depends on it.
-
-   De-emphasis down the scale is a COLOUR ramp, not opacity: each level mixes the
-   heading hue further toward body text, so an h4 reads as strong body text rather
-   than as faded orange. Opacity would fade the glyphs toward the page instead,
-   which costs contrast on the light themes without ever changing the hue. */
+/* Headings: body-coloured; SIZE and weight carry the hierarchy. They used to be
+   orange (--heading) at nearly body size, which made every section break the
+   loudest thing on the page. h5/h6 step down to the dim text colour.
+   .ol-input and .ol-rendered must always share a size — the caret overlay depends on it. */
 .ol-content.tok-heading .ol-input,
 .ol-content.tok-heading .ol-rendered {
   font-weight: 700;
   line-height: 1.3;
-  color: var(--heading);
+  letter-spacing: -0.01em;
+  color: var(--text);
 }
 .ol-content.tok-h1 .ol-input,
 .ol-content.tok-h1 .ol-rendered {
-  font-size: 1.2em;
+  font-size: 1.45em;
 }
 .ol-content.tok-h2 .ol-input,
 .ol-content.tok-h2 .ol-rendered {
-  font-size: 1.1em;
-  color: color-mix(in srgb, var(--heading) 85%, var(--text));
+  font-size: 1.25em;
+  font-weight: 650;
 }
 .ol-content.tok-h3 .ol-input,
 .ol-content.tok-h3 .ol-rendered {
-  font-size: 1.05em;
+  font-size: 1.1em;
   font-weight: 600;
-  color: color-mix(in srgb, var(--heading) 58%, var(--text));
 }
 .ol-content.tok-h4 .ol-input,
 .ol-content.tok-h4 .ol-rendered {
   font-size: 1em;
   font-weight: 600;
-  color: color-mix(in srgb, var(--heading) 34%, var(--text));
 }
 .ol-content.tok-h5 .ol-input,
 .ol-content.tok-h5 .ol-rendered {
   font-size: 1em;
   font-weight: 600;
-  color: color-mix(in srgb, var(--heading) 16%, var(--text-dim));
+  color: var(--text-dim);
 }
 .ol-content.tok-h6 .ol-input,
 .ol-content.tok-h6 .ol-rendered {
@@ -525,6 +655,28 @@ mark.tok-mark {
   line-height: 1.5;
   white-space: pre;
   color: var(--text);
+}
+.bl-code-copy {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  padding: 2px 7px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.bl-code:hover .bl-code-copy {
+  opacity: 1;
+}
+.bl-code-copy:hover {
+  color: var(--text);
+  border-color: var(--accent-dim);
 }
 /* A ```mermaid fence rendered as a diagram. The row already wears the code-block
    frame (`.bl-code` above), so this only centres the diagram inside it. */
@@ -620,8 +772,12 @@ mark.tok-mark {
 }
 .bl-callout-caret {
   margin-left: auto;
-  font-size: 10px;
+  font-size: 13px;
   opacity: 0.7;
+  transition: transform 0.12s ease;
+}
+.bl-callout-caret.open {
+  transform: rotate(90deg);
 }
 .bl-callout-body {
   margin-top: 6px;
@@ -708,9 +864,9 @@ mark.tok-mark {
   /* Anchors the .resize-handle pinned to its inner edge. */
   position: relative;
   border-left: 1px solid var(--border);
-  background: var(--bg-panel);
+  background: color-mix(in srgb, var(--bg-panel) 55%, var(--bg));
   overflow-y: auto;
-  padding: 10px 14px 16px;
+  padding: 12px 14px 18px;
 }
 
 /* ---------- Properties panel ---------- */
@@ -720,9 +876,10 @@ mark.tok-mark {
 .props-label {
   font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.05em;
   color: var(--text-faint);
-  margin-bottom: 6px;
+  margin-bottom: 7px;
+  font-weight: 600;
 }
 .props-empty {
   color: var(--text-faint);
@@ -732,11 +889,21 @@ mark.tok-mark {
 .prop-row {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-bottom: 6px;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+/* Quiet frameless editorial rows: soft fill pills show where to click/type
+   without stacking horizontal gridlines between every metadata field. */
+.props-section .prop-row {
+  margin-bottom: 0;
+  padding: 3px 0;
+  border-bottom: none;
+}
+.props-section .props-label + .prop-row {
+  border-top: none;
 }
 .prop-key {
-  width: 72px;
+  width: clamp(88px, 34%, 132px);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -775,17 +942,26 @@ mark.tok-mark {
 .prop-input {
   flex: 1;
   min-width: 0;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  background: var(--fill);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   color: var(--text);
   padding: 5px 8px;
   font-size: 13px;
   font-family: inherit;
   outline: none;
+  transition: background-color 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+/* Every value wears a soft tint so empty fields clearly show where to type,
+   lifting into a crisp bordered field on hover/focus. */
+.prop-input:hover {
+  background: var(--fill-strong);
+  border-color: var(--border);
 }
 .prop-input:focus {
+  background: var(--bg);
   border-color: var(--accent-dim);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 select.prop-input {
   cursor: pointer;
@@ -877,3 +1053,18 @@ select.prop-input {
   text-decoration-skip-ink: none;
   text-underline-offset: 2px;
 }
+
+/* A note that exists but hasn't been read yet (BlockEditor's gate). Quiet shimmer
+   lines, not a spinner — it's usually gone within a frame or two. */
+.ol-loading {
+  min-height: 120px;
+  background-image: linear-gradient(var(--fill) 0 0), linear-gradient(var(--fill) 0 0),
+    linear-gradient(var(--fill) 0 0);
+  background-size: 70% 12px, 55% 12px, 62% 12px;
+  background-position: 16px 10px, 16px 40px, 16px 70px;
+  background-repeat: no-repeat;
+}
+
+/* `![[photo.png]]` while its filename is being looked up, and when nothing matches. */
+.md-img-pending { display: inline-block; min-height: 1em; }
+.md-img-missing { color: var(--text-faint); font-family: var(--font-mono, monospace); font-size: 0.9em; }

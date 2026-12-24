@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { parseTable } from '../lib/blocks'
+import { escapeTableCell, parseTable, type TableAlign } from '../lib/blocks'
 
-/** Serialize a header + rows back to a clean Markdown pipe table. */
-function serializeTable(header: string[], rows: string[][]): string {
-  const esc = (c: string): string => c.replace(/\|/g, '\\|').replace(/\n/g, ' ')
+/** Serialize a header + rows back to a clean Markdown pipe table, keeping each
+ *  column's `:---:` alignment (it used to be reset to `---` on every edit). */
+function serializeTable(header: string[], rows: string[][], align: TableAlign[] = []): string {
+  const esc = escapeTableCell
   const line = (cells: string[]): string => '| ' + cells.join(' | ') + ' |'
   const head = line(header.map(esc))
-  const sep = '| ' + header.map(() => '---').join(' | ') + ' |'
+  const mark = (a: TableAlign | undefined): string =>
+    a === 'center' ? ':---:' : a === 'right' ? '---:' : a === 'left' ? ':---' : '---'
+  const sep = '| ' + header.map((_, i) => mark(align[i])).join(' | ') + ' |'
   const body = rows.map((r) => line(header.map((_, i) => esc(r[i] ?? ''))))
   return [head, sep, ...body].join('\n')
 }
@@ -47,7 +50,7 @@ export function TableEditor({
   const push = (h: string[], r: string[][]): void => {
     setHeader(h)
     setRows(r)
-    onChange(serializeTable(h, r))
+    onChange(serializeTable(h, r, init.align))
   }
 
   const setHeaderCell = (c: number, v: string): void => {

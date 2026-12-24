@@ -41,8 +41,11 @@ export function candidateWords(text: string): SpellSpan[] {
   // Blank out the spans a checker should never see, keeping offsets identical so
   // every match still points at the real character position.
   const masked = text
+    .replace(/%%[\s\S]*?%%/g, (m) => ' '.repeat(m.length))
+    .replace(/\$\$[\s\S]*?\$\$/g, (m) => ' '.repeat(m.length))
     .replace(/`[^`\n]*`/g, (m) => ' '.repeat(m.length))
-    .replace(/\[\[[^\]\n]*\]\]/g, (m) => ' '.repeat(m.length))
+    .replace(/\$(?![\s$])(?:\\.|[^$\n\\])+?(?<!\s)\$(?!\d)/g, (m) => ' '.repeat(m.length))
+    .replace(/!?\[\[[^\]\n]*\]\]/g, (m) => ' '.repeat(m.length))
     .replace(/\]\([^)\n]*\)/g, (m) => ' '.repeat(m.length))
     .replace(/https?:\/\/\S+/g, (m) => ' '.repeat(m.length))
     .replace(/(^|\s)[#@][\w/-]+/g, (m) => ' '.repeat(m.length))
