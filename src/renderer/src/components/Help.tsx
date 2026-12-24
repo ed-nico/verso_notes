@@ -212,6 +212,20 @@ const SECTIONS: Section[] = [
     ]
   },
   {
+    title: 'Mind map',
+    note: 'Any note, drawn as a tree. Headings and bullets are the branches, and the file stays the same Markdown.',
+    rows: [
+      { k: '⌘⇧M', d: 'Switch the note you’re in between page and map. Also the branching icon in the top bar.' },
+      { k: 'Tab · ↵', d: 'Add an idea beneath the selected one · beside it. ⇧Tab moves it up a level.' },
+      { k: 'Space / double-click', d: 'Edit a node. ↵ saves, esc cancels, Tab saves and starts the next one beneath. Editing the centre renames the note.' },
+      { k: 'drag', d: 'Drop on a node’s middle to put a branch inside it, or on its edge to place it before or after.' },
+      { k: '← → ↑ ↓  ·  ⌥↑ / ⌥↓', d: 'Move around · reorder the selected branch.' },
+      { k: '⌘↵ · F · ⌫', d: 'Cycle text → ☐ → ☑ · fold the branch · delete it. ⌘Z undoes.' },
+      { k: 'scroll · ⌘-scroll', d: 'Pan (or drag the background) · zoom. ⌘0 fits the whole map.' },
+      { k: '≡ on a node', d: 'It has paragraphs the map doesn’t show. Click to open the note there.' }
+    ]
+  },
+  {
     title: 'Canvas',
     note: 'An infinite whiteboard, saved as a portable .canvas file.',
     rows: [

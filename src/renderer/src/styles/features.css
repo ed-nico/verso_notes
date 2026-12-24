@@ -2835,6 +2835,228 @@ body.col-resizing {
   border-radius: 4px;
 }
 
+/* ---------- Mind map ----------
+   A note drawn as a tree. Only the first two rings are boxed: past that a node is
+   plain text on its line, so a big note reads as branches rather than as a grid of
+   cards. Colour comes from --branch, one --oc-* token per main branch. */
+.mm {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  outline: none;
+  user-select: none;
+  cursor: grab;
+  contain: strict;
+}
+.mm:active {
+  cursor: grabbing;
+}
+.mm-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+.mm-world.is-measuring {
+  visibility: hidden;
+}
+.mm-edges {
+  position: absolute;
+  overflow: visible;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.mm-edges path {
+  fill: none;
+  stroke-width: 1.5;
+  opacity: 0.6;
+}
+.mm-edges path.is-main {
+  stroke-width: 2.5;
+  opacity: 0.8;
+}
+.mm-node {
+  --branch: var(--accent);
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: max-content;
+  max-width: 300px;
+  min-width: 28px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-editor);
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text);
+  cursor: default;
+}
+.mm-node:hover {
+  background: var(--fill);
+}
+.mm-node.d0 {
+  max-width: 340px;
+  padding: 12px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 19px;
+  font-weight: 650;
+}
+.mm-node.d1 {
+  padding: 7px 13px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--branch) 17%, var(--bg));
+  font-size: 15px;
+  font-weight: 600;
+}
+.mm-node.is-selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+/* The selection ring is only solid while the keyboard is driving the map. */
+.mm:not(:focus-within) .mm-node.is-selected {
+  box-shadow: 0 0 0 1.5px var(--border-strong);
+}
+.mm-node.is-done .mm-text {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+.mm-node.is-dragging {
+  opacity: 0.4;
+}
+.mm-node.drop-child {
+  box-shadow: 0 0 0 2px var(--accent);
+  background: var(--sel-bg);
+}
+.mm-node.drop-before::before,
+.mm-node.drop-after::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.mm-node.drop-before::before {
+  top: -5px;
+}
+.mm-node.drop-after::before {
+  bottom: -5px;
+}
+.mm-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mm-text .inline-img {
+  display: block;
+  max-width: 180px;
+  max-height: 120px;
+}
+.mm-empty {
+  color: var(--text-faint);
+}
+.mm-node .ol-checkbox {
+  margin-top: 2px;
+}
+.mm-input {
+  field-sizing: content;
+  min-width: 60px;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  user-select: text;
+}
+.mm-more {
+  flex-shrink: 0;
+  padding: 0;
+  margin-top: 1px;
+  border: none;
+  background: none;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+.mm-more:hover {
+  color: var(--accent);
+}
+/* Sits on the outgoing line. Quiet until you're near the node, unless it is hiding
+   something, in which case the count is information and stays put. */
+.mm-fold {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 3px);
+  transform: translateY(-50%);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 1px solid var(--branch);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--branch);
+  font: 600 10px/15px var(--font-ui);
+  text-align: center;
+  opacity: 0;
+}
+.mm-node.is-left .mm-fold {
+  left: auto;
+  right: calc(100% + 3px);
+}
+.mm-node:hover .mm-fold,
+.mm-node.is-selected .mm-fold,
+.mm-fold.is-folded {
+  opacity: 1;
+}
+.mm-ghost {
+  position: absolute;
+  z-index: 5;
+  max-width: 220px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+/* Above the controls: both are centred-to-right and collide in a narrow pane. */
+.mm-hint {
+  bottom: 72px;
+}
+.mm-hint kbd {
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+}
+.mm-hint.is-notice {
+  color: var(--text);
+}
+.mm-controls {
+  cursor: default;
+}
+.mm-controls .canvas-zoom {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.nav-btn.is-on {
+  color: var(--accent);
+  background: var(--sel-bg);
+}
+
 /* ---------- Print / PDF export ----------
    Isolate the open note (or the Compile modal when data-printing-compile='1'):
    hide app chrome and re-point every colour token onto crisp light paper. */

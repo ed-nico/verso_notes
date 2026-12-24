@@ -4,6 +4,7 @@ import { dirname } from '../lib/links'
 import { fuzzyScore, searchNotes } from '../lib/search'
 import { REVEAL_LABEL } from '../lib/platform'
 import { copyRichText } from '../lib/richText'
+import { exportNotePdf } from '../lib/exportNote'
 import { FolderPicker } from './FolderPicker'
 import { isComposing } from '../lib/ime'
 
@@ -41,6 +42,8 @@ function CommandPaletteBody(): React.JSX.Element {
   const openModal = useStore((s) => s.openModal)
   const toggleTheme = useStore((s) => s.toggleTheme)
   const toggleZen = useStore((s) => s.toggleZen)
+  const toggleMap = useStore((s) => s.toggleMap)
+  const asMap = useStore((s) => !!(s.activePath && s.mapNotes[s.activePath]))
   const togglePin = useStore((s) => s.togglePin)
   const duplicateNote = useStore((s) => s.duplicateNote)
   const revealNote = useStore((s) => s.revealNote)
@@ -93,6 +96,19 @@ function CommandPaletteBody(): React.JSX.Element {
             run: () => act(() => openInSidePane(activePath))
           },
           {
+            id: 'note-map',
+            label: asMap ? 'Back from the mind map to the note' : 'Show this note as a mind map',
+            icon: '⌥',
+            keys: '⌘⇧M',
+            group: 'This note',
+            // The palette opens from any view, so bring the note up first.
+            run: () =>
+              act(() => {
+                openNote(activePath)
+                toggleMap(activePath)
+              })
+          },
+          {
             id: 'note-pin',
             label: isPinned ? 'Unpin this note' : 'Pin this note to the top',
             icon: '★',
@@ -143,13 +159,7 @@ function CommandPaletteBody(): React.JSX.Element {
             label: 'Export note as PDF…',
             icon: '⤓',
             group: 'This note',
-            run: () =>
-              act(() =>
-                void useStore
-                  .getState()
-                  .saveActive()
-                  .then(() => window.verso.exportPdf(activePath.replace(/\.md$/i, '').split('/').pop() ?? 'note'))
-              )
+            run: () => act(() => void exportNotePdf(activePath))
           },
           {
             id: 'note-reveal',
@@ -210,7 +220,7 @@ function CommandPaletteBody(): React.JSX.Element {
       { id: 'help', label: 'Open Help & shortcuts', icon: '?', group: 'App', run: () => act(() => openModal('help')) }
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps -- action references from store are stable
-  }, [templates, files, activePath, isPinned])
+  }, [asMap, templates, files, activePath, isPinned])
 
   // Most-recently-opened notes (deduped, newest first), for the empty-query view.
   const fileByPath = useMemo(() => new Map(files.map((f) => [f.path, f])), [files])

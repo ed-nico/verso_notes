@@ -629,7 +629,9 @@ export async function readNote(
       const dir = path.dirname(abs)
       let dirSafe = okDirs.get(dir)
       if (dirSafe === undefined) {
-        dirSafe = !(await escapesRoot(dir))
+        // The root itself is safe by definition, and `escapesRoot` would say otherwise:
+        // it asks for STRICTLY inside, so every top-level note was silently skipped.
+        dirSafe = dir === path.resolve(currentRoot) || !(await escapesRoot(dir))
         okDirs.set(dir, dirSafe)
       }
       if (!dirSafe) return null
