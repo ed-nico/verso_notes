@@ -50,6 +50,8 @@ interface MobileState {
   /** Navigation stack of note paths; empty = the current view's screen. */
   stack: string[]
   editing: boolean
+  /** Notes shown as a mind map. Session-only, like the desktop's. */
+  mapNotes: Record<string, boolean>
   error: string | null
 
   openVault: (root: string) => Promise<void>
@@ -60,6 +62,7 @@ interface MobileState {
   setDrawer: (open: boolean) => void
   back: () => void
   setEditing: (on: boolean) => void
+  toggleMap: (path: string) => void
   saveNote: (path: string, text: string) => Promise<void>
   /** Append a timestamped bullet to today's journal note. */
   captureToJournal: (text: string) => Promise<void>
@@ -139,6 +142,7 @@ export const useApp = create<MobileState>((set, get) => ({
   drawerOpen: false,
   stack: [],
   editing: false,
+  mapNotes: {},
   error: null,
 
   openVault: async (raw) => {
@@ -155,7 +159,7 @@ export const useApp = create<MobileState>((set, get) => ({
       ).then(({ texts, parsed, mtimes }) =>
         // A note opened (or edited) DURING the scan wins: its text is newer than
         // whatever the scan read for it.
-        set((s) => ({ texts: { ...texts, ...s.texts }, parsed, mtimes, scanning: false }))
+        set((s) => ({ texts: { ...texts, ...s.texts }, parsed: { ...parsed, ...s.parsed }, mtimes, scanning: false }))
       )
     } catch (e) {
       set({ error: `Could not read ${root} — check the path and storage permission. (${String(e)})` })
@@ -173,7 +177,17 @@ export const useApp = create<MobileState>((set, get) => ({
       const { texts, parsed, mtimes } = await scanAll(fs, files, prev, (done, total) =>
         set({ scanned: done, scanTotal: total })
       )
-      set({ texts, parsed, mtimes, scanning: false })
+      // Same rule as the first scan: whatever was edited while this one ran is newer
+      // than what it read, and putting the old text back would let the next edit
+      // save over it.
+      set((s) => {
+        for (const [p, t] of Object.entries(s.texts)) {
+          if (t === prev.texts[p]) continue
+          texts[p] = t
+          parsed[p] = s.parsed[p]
+        }
+        return { texts, parsed, mtimes, scanning: false }
+      })
     } catch {
       set({ scanning: false })
     }
@@ -232,6 +246,7 @@ export const useApp = create<MobileState>((set, get) => ({
   setDrawer: (drawerOpen) => set({ drawerOpen }),
   back: () => set((s) => ({ stack: s.stack.slice(0, -1), editing: false, error: null })),
   setEditing: (editing) => set({ editing }),
+  toggleMap: (path) => set((s) => ({ mapNotes: { ...s.mapNotes, [path]: !s.mapNotes[path] }, editing: false })),
 
   saveNote: async (path, text) => {
     const { fs } = get()

@@ -1,11 +1,9 @@
-import { Fragment, useMemo, useState } from 'react'
-import type { NoteFile, ParsedNote } from '@shared/types'
+import { useMemo, useState } from 'react'
+import { Calendar, ChevronDown, ChevronRight, Folder, ListTodo, NotebookText, Pencil, Table2 } from 'lucide-react'
+import type { NoteFile } from '@shared/types'
 import { parseBlocks, serializeBlocks, type Block } from '@vlib/blocks'
-import { passesFilter, type Base } from '@vlib/bases'
-import { normTag } from '@vlib/supertags'
 import { dailyDateOf, formatLong, todayISO } from '@vlib/dates'
 import { resolveTarget, pathForNewNote } from '@vlib/links'
-import { baseRows, cellValue } from './baserows'
 import { useApp } from './state'
 import { BlockView } from './reader'
 
@@ -71,7 +69,8 @@ function DirRow({ dir, depth, open, toggle }: { dir: TreeDir; depth: number; ope
   return (
     <>
       <div className="tree-row dir" style={{ paddingLeft: 14 + depth * 14 }} onClick={() => toggle(dir.path)}>
-        <span className="tree-chevron">{expanded ? '▾' : '▸'}</span> 📁 {dir.name}
+        {expanded ? <ChevronDown /> : <ChevronRight />}
+        <Folder /> {dir.name}
       </div>
       {expanded && (
         <>
@@ -119,16 +118,16 @@ export function Drawer(): React.JSX.Element {
       >
         <div className="drawer-head">{root.split('/').pop() || 'vault'}</div>
         <div className="drawer-nav">
-          <div className="nav-item" onClick={() => openView('notes')}>🗒 Notes</div>
-          <div className="nav-item" onClick={() => openView('journal')}>☀ Journal</div>
-          <div className="nav-item" onClick={() => openView('todos')}>✓ Todos</div>
+          <div className="nav-item" onClick={() => openView('notes')}><NotebookText /> Notes</div>
+          <div className="nav-item" onClick={() => openView('journal')}><Calendar /> Journal</div>
+          <div className="nav-item" onClick={() => openView('todos')}><ListTodo /> Todos</div>
         </div>
         {bases.length > 0 && (
           <>
             <div className="drawer-label">Bases</div>
             {bases.map((b) => (
               <div key={b.id} className="nav-item" onClick={() => openView('base', b.id)}>
-                ▦ {b.name}
+                <Table2 /> {b.name}
               </div>
             ))}
           </>
@@ -146,66 +145,6 @@ export function Drawer(): React.JSX.Element {
         </div>
       </nav>
     </>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Bases — rows computed with the desktop lib's filter semantics.
-// ---------------------------------------------------------------------------
-
-export function BaseScreen({ base }: { base: Base }): React.JSX.Element {
-  const parsed = useApp((s) => s.parsed)
-  const scanning = useApp((s) => s.scanning)
-  const openNote = useApp((s) => s.openNote)
-  const rows = useMemo(() => baseRows(base, parsed), [base, parsed])
-  const cols = ['name', ...base.columns.filter((c) => c !== 'name' && c !== 'cover' && c !== 'backlinks')]
-  const groups = useMemo(() => {
-    if (!base.groupKey) return [{ label: '', rows }]
-    const by = new Map<string, ParsedNote[]>()
-    for (const r of rows) {
-      const k = String(cellValue(r, base.groupKey) ?? '—')
-      by.set(k, [...(by.get(k) ?? []), r])
-    }
-    return [...by.entries()].map(([label, rows]) => ({ label, rows }))
-  }, [rows, base.groupKey])
-
-  if (!scanning && rows.length === 0) return <div className="empty">No notes match this base.</div>
-  return (
-    <div className="db-scroll">
-      <ScanNote what="Rows are still arriving." />
-      <table className="db-table">
-        <thead>
-          <tr>
-            {cols.map((c) => (
-              <th key={c}>{c}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {groups.map((g) => (
-            <Fragment key={g.label}>
-              {g.label && (
-                <tr className="db-group">
-                  <td colSpan={cols.length}>{g.label}</td>
-                </tr>
-              )}
-              {g.rows.map((n) => (
-                <tr key={n.path} onClick={() => void openNote(n.path)}>
-                  {cols.map((c) => {
-                    const v = cellValue(n, c)
-                    return (
-                      <td key={c} className={c === 'name' ? 'db-title' : ''}>
-                        {v == null || v === '' ? '' : String(v)}
-                      </td>
-                    )
-                  })}
-                </tr>
-              ))}
-            </Fragment>
-          ))}
-        </tbody>
-      </table>
-    </div>
   )
 }
 
@@ -233,7 +172,7 @@ function DaySection({ path, date }: { path: string; date: string }): React.JSX.E
       <div className="day-head" onClick={() => void openNote(path)}>
         {formatLong(date)}
         {date === todayISO() && <span className="day-today">today</span>}
-        <span className="day-edit">✎</span>
+        <span className="day-edit"><Pencil /></span>
       </div>
       <div className="day-body">
         {doc.blocks.map((b) => (
@@ -336,13 +275,13 @@ export function TodosScreen(): React.JSX.Element {
           </div>
           {items.map((t) => (
             <label key={t.blockId} className="todo-row">
-              <input type="checkbox" checked={false} onChange={() => complete(t)} />
+              <input type="checkbox" className="check" checked={false} onChange={() => complete(t)} />
               <span>{t.text}</span>
             </label>
           ))}
         </div>
       ))}
-      {!scanning && todos.length === 0 && <div className="empty">Nothing to do 🎉</div>}
+      {!scanning && todos.length === 0 && <div className="empty">Nothing to do.</div>}
     </div>
   )
 }

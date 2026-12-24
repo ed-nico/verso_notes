@@ -1,7 +1,7 @@
 {
   "name": "verso-mobile",
   "private": true,
-  "version": "0.2.13",
+  "version": "0.2.18",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -14,6 +14,7 @@
     "@capacitor/app": "^7.0.0",
     "@capacitor/core": "^7.0.0",
     "@capacitor/filesystem": "^7.0.0",
+    "lucide-react": "^1.96.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "yaml": "^2.6.0",

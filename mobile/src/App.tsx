@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { App as CapApp } from '@capacitor/app'
+import { ArrowLeft, Check, Menu, Network, Pencil, Plus, RotateCw } from 'lucide-react'
 import { parseBlocks, serializeBlocks } from '@vlib/blocks'
 import { resolveTarget, pathForNewNote, dirname } from '@vlib/links'
 import { useApp, isNative, DEFAULT_ROOT, vaultIndex } from './state'
@@ -8,7 +9,11 @@ import { searchNotes } from '@vlib/search'
 import { ScanNote } from './screens'
 import { FolderPicker } from './fs'
 import { renderInline } from './inline'
-import { Drawer, BaseScreen, TodosScreen, JournalScreen } from './screens'
+import { Drawer, TodosScreen, JournalScreen } from './screens'
+import { BaseScreen } from './bases'
+import { CoverHeader } from './header'
+import { hasTitleHeading } from '@vlib/mindmap'
+import { MindMap } from './mindmap'
 import { BlockView, EmbedHost } from './reader'
 import { References } from './refs'
 
@@ -35,7 +40,7 @@ function Setup(): React.JSX.Element {
       </p>
       {isNative() && (
         <button className="primary" onClick={() => void pick()}>
-          📁 Choose folder…
+          Choose folder…
         </button>
       )}
       <details className="manual" open={!isNative()}>
@@ -55,7 +60,7 @@ function MenuButton(): React.JSX.Element {
   const setDrawer = useApp((s) => s.setDrawer)
   return (
     <button className="icon" title="Menu" onClick={() => setDrawer(true)}>
-      ☰
+      <Menu />
     </button>
   )
 }
@@ -105,7 +110,7 @@ function List(): React.JSX.Element {
           onChange={(e) => setQ(e.target.value)}
         />
         <button className="icon" title="Refresh" onClick={() => void refresh()}>
-          ⟳
+          <RotateCw />
         </button>
       </header>
       <ScanNote what="More notes are still being read." />
@@ -161,7 +166,7 @@ function Capture(): React.JSX.Element {
         </div>
       )}
       <button className="fab" title="Quick capture" onClick={() => setOpen(true)}>
-        ＋
+        <Plus />
       </button>
     </>
   )
@@ -176,6 +181,10 @@ function Note({ path }: { path: string }): React.JSX.Element {
   const saveNote = useApp((s) => s.saveNote)
   const openNote = useApp((s) => s.openNote)
   const back = useApp((s) => s.back)
+  const mapped = useApp((s) => !!s.mapNotes[path])
+  const toggleMap = useApp((s) => s.toggleMap)
+  const reader = useRef<HTMLDivElement>(null)
+  const revealBlock = useRef<number | null>(null)
   const [draft, setDraft] = useState(text)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -192,6 +201,12 @@ function Note({ path }: { path: string }): React.JSX.Element {
     const next = blocks.map((b) => (b.id === id && b.type === 'task' ? { ...b, checked: !b.checked } : b))
     void saveNote(path, serializeBlocks(next, frontmatter))
   }
+  // Leaving the map by a node's text marker lands on that text in the page.
+  useEffect(() => {
+    if (mapped || revealBlock.current === null) return
+    reader.current?.querySelectorAll('.blocks > *')[revealBlock.current]?.scrollIntoView({ block: 'center' })
+    revealBlock.current = null
+  }, [mapped])
   const finishEdit = (): void => {
     if (draftRef.current !== text) void saveNote(path, draftRef.current)
     setEditing(false)
@@ -200,31 +215,59 @@ function Note({ path }: { path: string }): React.JSX.Element {
   return (
     <div className="screen">
       <header>
-        <button className="icon" onClick={back}>
-          ←
+        <button className="icon" aria-label="Back" onClick={back}>
+          <ArrowLeft />
         </button>
         <div className="title">{name}</div>
         {editing ? (
-          <button className="icon accent" onClick={finishEdit}>
-            ✓
+          <button className="icon accent" aria-label="Done" onClick={finishEdit}>
+            <Check />
           </button>
         ) : (
-          <button className="icon" onClick={() => setEditing(true)}>
-            ✎
-          </button>
+          <>
+            <button
+              className={'icon' + (mapped ? ' accent' : '')}
+              aria-label={mapped ? 'Show as a page' : 'Show as a mind map'}
+              onClick={() => toggleMap(path)}
+            >
+              <Network />
+            </button>
+            {!mapped && (
+              <button className="icon" aria-label="Edit" onClick={() => setEditing(true)}>
+                <Pencil />
+              </button>
+            )}
+          </>
         )}
       </header>
       {editing ? (
         <textarea className="editor" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
+      ) : mapped ? (
+        <MindMap
+          path={path}
+          onLink={onWikilink}
+          onOpenText={(i) => {
+            revealBlock.current = i
+            toggleMap(path)
+          }}
+        />
       ) : (
-        <div className="reader" onClick={(e) => e.target === e.currentTarget && setEditing(true)}>
+        <div className="reader" ref={reader} onClick={(e) => e.target === e.currentTarget && setEditing(true)}>
           {/* The chain starts at THIS note, which is what refuses `![[Self]]`. */}
+          <CoverHeader path={path} onLink={onWikilink} />
           <EmbedHost value={[path]}>
-            {blocks.map((b) => (
-              <BlockView key={b.id} b={b} onWikilink={onWikilink} onToggleTask={onToggleTask} />
-            ))}
+            <div className="blocks">
+              {blocks.map((b, i) =>
+                // A leading `# Title` only repeats the name in the bar above.
+                i === 0 && hasTitleHeading(blocks, name ?? '') ? (
+                  <span key={b.id} hidden />
+                ) : (
+                  <BlockView key={b.id} b={b} onWikilink={onWikilink} onToggleTask={onToggleTask} />
+                )
+              )}
+            </div>
           </EmbedHost>
-          {blocks.length === 0 && <div className="empty">Empty note — tap ✎ to write.</div>}
+          {blocks.length === 0 && <div className="empty">Empty note — tap the pencil to write.</div>}
           <References path={path} />
         </div>
       )}
@@ -267,9 +310,9 @@ function ViewScreen(): React.JSX.Element {
         <div className="screen">
           <header>
             <MenuButton />
-            <div className="title">▦ {base.name}</div>
+            <div className="title">{base.name}</div>
           </header>
-          <BaseScreen base={base} />
+          <BaseScreen key={base.id} base={base} />
         </div>
       )
     }

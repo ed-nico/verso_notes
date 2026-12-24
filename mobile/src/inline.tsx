@@ -1,9 +1,11 @@
 /**
  * Tiny inline-markdown renderer for the mobile reader: bold, italic, inline
- * code, [[wikilinks]], [md](links), #tags, bare URLs. Images render as a named
- * placeholder chip for now (assets need a file-URL bridge — later).
+ * code, [[wikilinks]], [md](links), #tags, bare URLs and images. An image whose file
+ * isn't on the phone (not synced yet, say) falls back to a chip naming it.
  */
 import React from 'react'
+import { FILE_LINK_RE } from '@shared/media'
+import { VaultImage } from './header'
 
 export interface InlineOpts {
   onWikilink: (target: string) => void
@@ -11,7 +13,7 @@ export interface InlineOpts {
 }
 
 const TOKEN =
-  /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`|!\[[^\]\n]*\]\([^)\n]+\)|\[[^\]\n]+\]\([^)\n]+\)|\[\[[^\]\n]+\]\]|(?:^|(?<=\s))#[\p{L}\d][\p{L}\d_/-]*|https?:\/\/\S+)/gu
+  /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`|!\[\[[^\]\n]+\]\]|!\[[^\]\n]*\]\([^)\n]+\)|\[[^\]\n]+\]\([^)\n]+\)|\[\[[^\]\n]+\]\]|(?:^|(?<=\s))#[\p{L}\d][\p{L}\d_/-]*|https?:\/\/\S+)/gu
 
 export function renderInline(text: string, opts: InlineOpts): React.ReactNode[] {
   const out: React.ReactNode[] = []
@@ -26,12 +28,15 @@ export function renderInline(text: string, opts: InlineOpts): React.ReactNode[] 
     else if (t.startsWith('`')) out.push(<code key={key}>{t.slice(1, -1)}</code>)
     else if ((t.startsWith('*') || t.startsWith('_')) && t.length > 2)
       out.push(<em key={key}>{t.slice(1, -1)}</em>)
-    else if (t.startsWith('![')) {
-      const alt = t.slice(2, t.indexOf(']'))
+    else if (t.startsWith('![[') && !FILE_LINK_RE.test(t.slice(3, -2).split('|')[0].trim())) {
+      // A note embed in the middle of a line: only one alone on its line is drawn.
+      out.push('!', ...renderInline(t.slice(1), opts))
+    } else if (t.startsWith('![')) {
+      const wiki = t.startsWith('![[')
+      const src = wiki ? t.slice(3, -2).split('|')[0].trim() : t.slice(t.indexOf('](') + 2, -1).trim()
+      const alt = (wiki ? src.split('/').pop() : t.slice(2, t.indexOf(']')).split('|')[0]) || 'image'
       out.push(
-        <span key={key} className="img-chip">
-          🖼 {alt.split('|')[0] || 'image'}
-        </span>
+        <VaultImage key={key} className="inline-img" src={src} alt={alt} fallback={<span className="img-chip">{alt}</span>} />
       )
     } else if (t.startsWith('[[')) {
       const inner = t.slice(2, -2)

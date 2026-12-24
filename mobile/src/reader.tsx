@@ -4,7 +4,7 @@ import { parseBlocks, parseTable, isList, type Block } from '@vlib/blocks'
 import { FILE_LINK_RE } from '@shared/media'
 import { resolveTarget } from '@vlib/links'
 import { useApp, vaultIndex } from './state'
-import { baseRows } from './baserows'
+import { BaseBody, parseBaseArgs } from './bases'
 import { renderInline } from './inline'
 
 /** A block that is nothing but `![[Some Note]]`. */
@@ -105,26 +105,22 @@ function QueryBlock({ raw }: { raw: string }): React.JSX.Element {
   )
 }
 
-/** A `{{base Name}}` embed — the saved view's notes, read-only. */
+/** A `{{base Name limit:N layout:…}}` embed — the saved view, read-only. */
 function BaseBlock({ raw }: { raw: string }): React.JSX.Element {
   const bases = useApp((s) => s.bases)
-  const parsed = useApp((s) => s.parsed)
-  const openNote = useApp((s) => s.openNote)
-  const name = raw.split(/\s+/)[0]
-  const base = bases.find((b) => b.name.toLowerCase() === name.toLowerCase())
-  const rows = useMemo(() => (base ? baseRows(base, parsed) : []), [base, parsed])
+  const { name, limit, layout } = useMemo(() => parseBaseArgs(raw), [raw])
+  const found = bases.find((b) => b.name.toLowerCase() === name.toLowerCase())
+  const base = useMemo(() => found && (layout ? { ...found, layout } : found), [found, layout])
   if (!base) return <div className="embed missing">{raw} — no base with this name.</div>
   return (
     <div className="qblock">
       <div className="qblock-head">
-        <span className="qblock-q">▤ {base.name}</span>
-        <span className="qblock-count">{rows.length}</span>
+        <span className="qblock-q">{base.name}</span>
+        {limit && <span className="qblock-count">top {limit}</span>}
       </div>
-      {rows.slice(0, 50).map((n) => (
-        <button className="qblock-row" key={n.path} onClick={() => void openNote(n.path)}>
-          <span className="qblock-name">{n.name}</span>
-        </button>
-      ))}
+      <div className="base-embed">
+        <BaseBody base={base} limit={limit ?? 50} />
+      </div>
     </div>
   )
 }
@@ -207,7 +203,7 @@ export function BlockView({ b, onWikilink, onToggleTask }: BlockViewProps): Reac
   if (b.type === 'task')
     return (
       <div className="li task" style={{ marginLeft: b.level * 18 }}>
-        <input type="checkbox" checked={!!b.checked} onChange={() => onToggleTask(b.id)} />
+        <input type="checkbox" className="check" checked={!!b.checked} onChange={() => onToggleTask(b.id)} />
         <span className={b.checked ? 'done' : ''}>{renderInline(b.text, opts)}</span>
       </div>
     )
