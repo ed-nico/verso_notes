@@ -199,6 +199,16 @@ The README mentions CodeMirror, but the editor is now a bespoke block outliner. 
   Renders `{{query …}}`/`{{base …}}` blocks as embeds, `---` as `<hr>`, and a trailing
   click-to-write tail. `/template` (and the sidebar right-click "Apply template") merge a
   template's frontmatter + body into the CURRENT note via `applyTemplateToNote`/`insertTemplate`.
+- **`components/MindMapView.tsx`** + **`lib/mindmap.ts`** — any note as an EDITABLE mind map
+  (⌘⇧M, `mapNotes` in the store, session-only). A view, never a format: `buildMap` derives a
+  tree from the same flat `Block[]`, each edit returns new blocks, and they go out through
+  `setNoteBody`. Exactly one of outline/map is mounted per note, and `toggleMap` runs the
+  flushers BEFORE switching, because the incoming view reads the note while it mounts. Under a
+  heading, list items must precede sub-headings, so `moveNode` picks the nearest position that
+  re-parents nobody else; `mindmap.test.ts` tries every possible drag to hold it to that.
+  Paragraphs/tables/code are a node's `body` (the ≡ marker), never branches. A just-added node
+  is a draft and isn't written until it has text. Sizes are measured from the DOM, so layout is
+  two-pass; `assignSides` remembers each branch's side so typing never makes one jump across.
 - **`components/BlockRow.tsx`** — one memoized outliner row; indent guides are one
   background-IMAGE gradient per row (never the `background` shorthand — the selected fill is a
   background-COLOUR from CSS and the shorthand would clear the guides), so a deep outline costs

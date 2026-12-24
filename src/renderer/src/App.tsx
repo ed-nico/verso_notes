@@ -1,9 +1,10 @@
-import { PanelLeft, PanelRight, ChevronLeft, ChevronRight, Ellipsis } from 'lucide-react'
+import { PanelLeft, PanelRight, ChevronLeft, ChevronRight, Ellipsis, Network } from 'lucide-react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushRegistered } from './lib/flushbus'
 import { useStore, templatesFromFiles, EDITOR_FONTS, READING_WIDTHS, ACCENTS, type SidePane } from './store'
 import { dailyPath, todayISO } from './lib/dates'
 import { copyRichText } from './lib/richText'
+import { exportNotePdf } from './lib/exportNote'
 import { Sidebar } from './components/Sidebar'
 import { Backlinks } from './components/Backlinks'
 import { BlockEditor } from './components/BlockEditor'
@@ -31,6 +32,7 @@ import { REVEAL_LABEL } from './lib/platform'
 const PdfWorkspace = lazy(() => import('./components/PdfWorkspace').then((m) => ({ default: m.PdfWorkspace })))
 // The canvas surface is only needed in the Canvas view — load it lazily too.
 const CanvasView = lazy(() => import('./components/CanvasView').then((m) => ({ default: m.CanvasView })))
+const MindMapView = lazy(() => import('./components/MindMapView').then((m) => ({ default: m.MindMapView })))
 // Every other full-screen view and modal: none of them is on the path to a first
 // paint of a note, and keeping them out of the entry chunk is what stops the app's
 // startup cost growing with each screen added. All render inside a Suspense already.
@@ -94,6 +96,8 @@ function TopBar(): React.JSX.Element {
   const applyTemplateToNote = useStore((s) => s.applyTemplateToNote)
   const openModal = useStore((s) => s.openModal)
   const toggleZen = useStore((s) => s.toggleZen)
+  const toggleMap = useStore((s) => s.toggleMap)
+  const asMap = useStore((s) => !!(s.activePath && s.mapNotes[s.activePath]))
   const isPinned = useStore(
     (s) => !!(s.activePath && (s.parsed[s.activePath]?.frontmatter as { pinned?: unknown } | undefined)?.pinned)
   )
@@ -145,6 +149,7 @@ function TopBar(): React.JSX.Element {
           {stats.words.toLocaleString()} words · {stats.minutes} min
         </span>
       )}
+      {view === 'editor' && activePath && <MapToggle path={activePath} className="nav-btn" />}
       {view === 'editor' && activePath && (
         <button
           className="nav-btn page-menu-btn"
@@ -185,9 +190,13 @@ function TopBar(): React.JSX.Element {
             // Zen has no visible affordance anywhere else — ⌘⌥\ is undiscoverable
             // on its own, so the one menu that's always reachable carries it.
             { label: '◻ Zen mode (⌘⌥\\)', onClick: () => toggleZen() },
+            {
+              label: asMap ? '⌥ Back to the note (⌘⇧M)' : '⌥ Show as a mind map (⌘⇧M)',
+              onClick: () => toggleMap(activePath)
+            },
             { label: '⧉ Compile from links…', onClick: () => openModal('compile') },
             { label: '↺ History…', onClick: () => setHistoryFor(activePath) },
-            { label: '⤓ Export as PDF…', onClick: () => void exportActivePdf(activePath, nameOf(activePath)) },
+            { label: '⤓ Export as PDF…', onClick: () => void exportNotePdf(activePath) },
             { label: REVEAL_LABEL, onClick: () => void revealNote(activePath) },
             {
               label: 'Delete',
@@ -216,18 +225,30 @@ function TopBar(): React.JSX.Element {
   )
 }
 
-/** Flush pending edits, then print the window to a PDF (print CSS isolates the note). */
-async function exportActivePdf(_path: string, name: string): Promise<void> {
-  await useStore.getState().saveActive()
-  const saved = await window.verso.exportPdf(name)
-  if (saved === null) return // cancelled, or failed (already logged in main)
+/** Outline ⇄ mind map, for the note this button sits above. */
+function MapToggle({ path, className }: { path: string; className: string }): React.JSX.Element {
+  const on = useStore((s) => !!s.mapNotes[path])
+  const toggleMap = useStore((s) => s.toggleMap)
+  const label = on ? 'Back to the note (⌘⇧M)' : 'Show as a mind map (⌘⇧M)'
+  return (
+    <button className={className + (on ? ' is-on' : '')} title={label} aria-label={label} aria-pressed={on} onClick={() => toggleMap(path)}>
+      <Network />
+    </button>
+  )
 }
 
 // Remembers each note's scroll offset for the session, so switching away and back returns
 // you to where you were rather than the top. In-memory only (deliberately not persisted).
 const scrollMemory = new Map<string, number>()
 
+/** A note, as an outline or as a mind map. Only one is ever mounted: they're two
+ *  editors over the same file, and the last to save would undo the other. */
 function NoteArea({ path }: { path: string }): React.JSX.Element {
+  const asMap = useStore((s) => !!s.mapNotes[path])
+  return asMap ? <MindMapView path={path} /> : <NotePage path={path} />
+}
+
+function NotePage({ path }: { path: string }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   // Keyed by vault root + note path — relative paths recur across vaults, and an
   // offset saved in one vault must not apply to a same-named note in another.
@@ -268,6 +289,7 @@ function SideNote({ path, paneIndex }: { path: string; paneIndex: number }): Rea
       <div className="pdf-pane-head" onDoubleClick={() => promoteSidePane(paneIndex)}>
         <span className="pdf-pane-title">{name}</span>
         <div className="pane-head-actions">
+          <MapToggle path={path} className="icon-btn" />
           <button
             className="icon-btn"
             title="Open in main pane"
@@ -350,6 +372,7 @@ function SplitPane({ pane, paneIndex }: { pane: SidePane; paneIndex: number }): 
 function RightSidebar(): React.JSX.Element {
   const view = useStore((s) => s.view)
   const activePath = useStore((s) => s.activePath)
+  const asMap = useStore((s) => !!(s.activePath && s.mapNotes[s.activePath]))
   const primeDailyNote = useStore((s) => s.primeDailyNote)
   const openNote = useStore((s) => s.openNote)
 
@@ -368,7 +391,8 @@ function RightSidebar(): React.JSX.Element {
           <RightSection id="properties" title="Properties">
             <PropertiesPanel key={activePath} path={activePath} />
           </RightSection>
-          <TableOfContents key={'toc:' + activePath} path={activePath} />
+          {/* Its entries scroll the written page, which a map isn't. */}
+          {!asMap && <TableOfContents key={'toc:' + activePath} path={activePath} />}
           <SimilarNotes key={'sim:' + activePath} path={activePath} />
           <LocalGraph key={'lg:' + activePath} path={activePath} />
         </>
@@ -556,6 +580,15 @@ export function App(): React.JSX.Element {
         const host = (e.target as HTMLElement | null)?.closest?.('[data-pane-index]')
         const at = host ? Number(host.getAttribute('data-pane-index')) : NaN
         s.closeSidePane(Number.isNaN(at) ? undefined : at)
+      } else if ((e.key === 'm' || e.key === 'M') && e.shiftKey) {
+        // The note you're IN, as ⌘W does — including a split.
+        const host = (e.target as HTMLElement | null)?.closest?.('[data-pane-index]')
+        const pane = host ? s.sidePanes[Number(host.getAttribute('data-pane-index'))] : undefined
+        const path = pane ? (pane.kind === 'note' ? pane.path : null) : s.view === 'editor' ? s.activePath : null
+        if (path) {
+          e.preventDefault()
+          s.toggleMap(path)
+        }
       } else if ((e.key === 'n' || e.key === 'N') && !e.shiftKey && !e.altKey) {
         // ⌘N: a fresh Untitled note at the vault root (listed in Help, never wired).
         e.preventDefault()

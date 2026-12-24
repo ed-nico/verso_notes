@@ -278,6 +278,10 @@ interface VersoState {
   setSidebarWidth: (px: number) => void
   setRightbarWidth: (px: number) => void
   toggleZen: () => void
+  /** Notes currently shown as a mind map instead of the outline. A posture for the
+   *  session, like Zen — the file itself doesn't know it was ever a map. */
+  mapNotes: Record<string, true>
+  toggleMap: (path: string) => void
   /** Append `- [ ] text` to today's daily note, creating it if today is new. */
   addTaskToToday: (text: string) => Promise<void>
   setEditorFont: (key: string) => void
@@ -820,6 +824,7 @@ export const useStore = create<VersoState>((set, get) => {
           : [],
       histIndex: home || first ? 0 : -1,
       sidePanes: [],
+      mapNotes: {},
       activePath: first ?? null,
       view: home ? 'journal' : 'editor'
     })
@@ -1002,6 +1007,13 @@ export const useStore = create<VersoState>((set, get) => {
   const remapHistory = (history: HistEntry[], oldPath: string, newPath: string): HistEntry[] =>
     history.map((h) => (h.kind === 'note' && h.path === oldPath ? { ...h, path: newPath } : h))
 
+  /** A renamed note stays in whichever view it was in. */
+  const remapMapNotes = (m: Record<string, true>, oldPath: string, newPath: string): Record<string, true> => {
+    if (!m[oldPath]) return m
+    const { [oldPath]: _, ...rest } = m
+    return { ...rest, [newPath]: true }
+  }
+
   /** Apply a history step to the view state (no new history record). */
   const restoreEntry = (entry: HistEntry): void => {
     if (get().dirty) void flushAll()
@@ -1054,6 +1066,7 @@ export const useStore = create<VersoState>((set, get) => {
     // Zen is deliberately NOT persisted: it's a posture for the next hour, not a
     // setting — booting into a chromeless window would just look broken.
     zen: false,
+    mapNotes: {},
     theme: (localStorage.getItem('verso-theme') as ThemeName | null) ?? 'dark',
     accent: localStorage.getItem('verso-accent') ?? 'indigo',
     customCss: null,
@@ -1144,6 +1157,13 @@ export const useStore = create<VersoState>((set, get) => {
     },
 
     toggleZen: () => set({ zen: !get().zen }),
+    toggleMap: (path) => {
+      // The outgoing view may hold the last keystrokes in its own buffer, and the
+      // incoming one reads the note as it mounts — before the old one's cleanup runs.
+      void flushRegistered()
+      const { [path]: on, ...rest } = get().mapNotes
+      set({ mapNotes: on ? rest : { ...rest, [path]: true } })
+    },
 
     setEditorFont: (editorFont) => {
       localStorage.setItem('verso-font', editorFont)
@@ -1955,7 +1975,10 @@ export const useStore = create<VersoState>((set, get) => {
               ? state.sidePanes.map((sp) => (sp.path === event.oldPath ? { ...sp, path: event.path } : sp))
               : state.sidePanes.filter((sp) => sp.path !== event.oldPath),
             ...(moved
-              ? { history: remapHistory(state.history, event.oldPath, event.path) }
+              ? {
+                  history: remapHistory(state.history, event.oldPath, event.path),
+                  mapNotes: remapMapNotes(state.mapNotes, event.oldPath, event.path)
+                }
               : pruneHistory(state.history, state.histIndex, event.oldPath))
           }
         })
@@ -2090,7 +2113,8 @@ export const useStore = create<VersoState>((set, get) => {
             index: buildIndex(parsed, texts),
             activePath: s.activePath === oldPath ? newPath : s.activePath,
             sidePanes: s.sidePanes.map((sp) => (sp.path === oldPath ? { ...sp, path: newPath } : sp)),
-            history: remapHistory(s.history, oldPath, newPath)
+            history: remapHistory(s.history, oldPath, newPath),
+            mapNotes: remapMapNotes(s.mapNotes, oldPath, newPath)
           }
         })
         // Canvas cards point at notes by path — retarget any that referenced the
